@@ -1,10 +1,10 @@
-# Mod Package Spec (tracks, racers, variants)
+# Mod Package Spec (tracks, racers, pilots, variants)
 
-**Status:** design, agreed 2026-11-27/28. Planning only; nothing reads this yet.
+**Status:** design, agreed 2026-11-27/29. Planning only; nothing reads this yet.
 **Rule:** pick the design that is simpler and still covers everything. Add a mechanism only for a
 real, named gap.
 **Relation to other docs:**
-- Uses the `mod.json` shape from `MODDING_API_ROADMAP.md` (Hosting and distribution) with three
+- Uses the `mod.json` shape from `MODDING_API_ROADMAP.md` (Hosting and distribution) with four
   new `kind`s.
 - For content packages it replaces `depends` / `depends_on`, library packs and cross-package
   references from `MODDING_ARCHITECTURE.md` §4: files shared by hash cover all of those.
@@ -27,6 +27,7 @@ real, named gap.
   Download: the game hashes what it has and fetches only the hashes it's missing.
 - Every track and racer is **race files** (hashed; they key records and multiplayer) plus **look
   files** (free to swap).
+- A **pilot** is a look-only package (names, voice, puppet, portrait) that can sit in any pod.
 - A **variant** is a small package that targets a track or racer and replaces some of its look
   files.
 
@@ -37,13 +38,13 @@ upgrades, pod skins and pod transmog.
 **Two rules keep look files out of the race:**
 - **Race code reads only race files.** Where retail race code reads presentation data, that data
   either moves into a race file (cameras, §2) or the race code reads the race-file equivalent
-  (engine positions from hover pads, §2).
+  (engine positions from the `ground_probe`, §2).
 - **Presentation code never draws the physics RNG.** The fixed-timestep split (#337) already
   gives code outside the physics tick its own cosmetic stream. Known offenders called from inside
   the tick move to the cosmetic stream explicitly:
   - voice lines (`swrSound_PlayRandomSfx` draws only if a matching voice file exists, so a
     different voice set would change the race);
-  - the exhaust plume (`swrRace_UpdateEngineExhaust`, plus an extra draw for three pods' plume
+  - the exhaust plume (`swrRace_UpdateEngineExhaust`, plus an extra draw for the `steady` plume
     style).
 
 ## 2. Kinds and files
@@ -51,6 +52,7 @@ upgrades, pod skins and pod transmog.
 ```
 <game>/tracks/<slug>/    mod.json  track.json  collision.gltf  spline.json  look.json  model.gltf  model.bin  textures/*.png  music.ogg  sounds/*.wav  preview.png
 <game>/racers/<slug>/    mod.json  racer.json  look.json  model.gltf  model.bin  [model_lod.gltf]  textures/*.png  animations.json  sounds/  portrait.png  preview.png
+<game>/pilots/<slug>/    mod.json  pilot.json  puppet.gltf  puppet.bin  [textures/*.png]  [sounds/]  portrait.png
 <game>/variants/<slug>/  mod.json  variant.json  <any look files of the target>
 ```
 
@@ -90,21 +92,30 @@ writable.
 
 | File | Contains | Race |
 |---|---|---|
-| `racer.json` | Handling stats (the `PodHandlingData` row), hover pads (cockpit pad, engine pad), cameras (chase trail and height, pre-race sweep keyframes and eye offsets, first-person offsets), ability flags (`flame_attack`, `fused_engines`) | yes |
-| `look.json` | Pod and pilot names, description, exhaust plume style, hangar puppet model, engine sound, voice set (race lines, announcer, taunt line and text, hangar lines), portrait. Optional overrides for anything derived (see Defaults) | no |
+| `racer.json` | Handling stats (the `PodHandlingData` row, `hoverHeight` included), optional `ground_probe` (see below), cameras (chase trail and height, first-person offsets), `flame_attack` | yes |
+| `look.json` | Pod name, description, default pilot (pilot slug), exhaust plume style, engine sound. Optional overrides for anything derived (see Defaults) | no |
 | `model.gltf` + `.bin` | Parts as named nodes: `cockpit`, `engine_*` (any number), and optional `cable_*`, `exhaust_*`, `glow_*`, `trail_*`, `pilot`. **Node origins are the sockets** | no |
 | `model_lod.gltf` (optional) | Low-detail model for distant and AI pods; generated if missing | no |
 | `animations.json` | Part drives (§5) | no |
-| `textures/*.png`, `sounds/`, `portrait.png`, `preview.png` | Assets | no |
+| `textures/*.png`, `sounds/`, `preview.png` | Assets | no |
 
 - **Cameras are race data.** The camera position feeds `lodDistance`, which gates full physics
   for other pods, voice lines and some AI checks. So transmog keeps A's cameras. A later refined
   fix could make those gates camera-independent and move cameras back to the look.
-- **Ability flags:**
-  - `flame_attack` = Sebulba: the human taunt button fires it; AI fires it from lap 3 when
-    someone is close ahead.
-  - `fused_engines` = Neva Kee: the engines ride the cockpit.
-  - Both change where explosions, smoke and the flame probe happen, so they're race.
+- **Pre-race sweep is computed**, not authored: the keyframes come from the `cockpit` and
+  `engine_*` socket positions and the model bounds. Retail adds two per-pod tweaks
+  (`sweepCockpitOffset` / `sweepEngineOffset`), which the stock dump writes as look overrides.
+  To verify with lockstep: the sweep camera sets `lodDistance` during the countdown; if that
+  reaches the parked pods' physics, the fix is a fixed `lodDistance` before the start.
+- **`flame_attack`** = Sebulba: the human taunt button fires it; AI fires it from lap 3 when
+  someone is close ahead. Its probe uses the `ground_probe` engine points, never the model.
+- **Fused engines (Neva Kee) are look, inferred from the model:** engines with no `cable_*` /
+  binder sockets between them and the cockpit, or no `engine_*` nodes at all. Every retail
+  `SWR_PILOT_NEVA_KEE` case is presentation: engines snapped to the cockpit, tether skipped, no
+  binder ignition, cables hidden, smoke offset, scrape-spark footprint, first-person height.
+- **Plume** = how the exhaust flame is drawn (`updateExhaustPlume`): `spin` (default: flicker
+  plus spin with race time), `steady` (fixed size, random alpha, no spin; retail Aldar Beedo,
+  Ark "Bumpy" Roose, Ben Quadrinaros) or `still` (flicker, no spin; retail Mars Guo, Dud Bolt).
 - **AI pods** use the shared AI handling profile (`swrRacer_AI_PodHandlingData`) plus only
   `hoverHeight`, `bumpMass` and `intersectRadius` from their own row.
 - **No pod-on-pod collision box.** Contact (`ResolvePodCollision`) uses a fixed radius plus
@@ -112,18 +123,40 @@ writable.
 - **Engine sound:** retail has no per-pod sample. Pitch comes from base `bumpMass` and the AI loop
   from pilot id parity; the stock dump writes that as the default.
 
-**Hover pads vs sockets.**
-- In retail these are the same numbers: `swrRacer_PodVisualData` `hoverPadOffsetA` (cockpit) and
-  `hoverPadOffsetB` (engines, mirrored in X) feed both the physics (`swrRace_UpdateHoverPads`)
-  and where engines and cockpit are drawn (`swrRace_PoddAnimateEngines`,
-  `swrRace_AnimateDisplayPod`, the cockpit tether in `swrRace_AnimateEngineWobble`).
-- The spec splits them: `racer.json` keeps the pads; the sockets are the named nodes in
-  `model.gltf`. **Race code that needs engine positions** (flame-attack probe, explosion and
-  smoke spawns) computes them from the pads, never from the model.
-- The stock dump writes the pads and places the model nodes at the same positions, so stock pods
-  stay retail-equivalent.
-- With transmog, B's engines are drawn at B's sockets while A's pads do the physics.
-- The cable anchors, exhaust offset and glow are read only by drawing code.
+**Engine positions: sockets vs ground probe.**
+- Retail uses one pair of offsets (`swrRacer_PodVisualData` `hoverPadOffsetA` = cockpit,
+  `hoverPadOffsetB` = engine, mirrored in X) for both drawing and one physics measurement.
+- **Drawing:** where the engines and cockpit sit, the four ground shadows, the cockpit tether,
+  cables, exhaust and glow. In the spec these are the named node origins in `model.gltf` (look):
+  set them in a 3D program, tweak freely, and skins and transmog can move them.
+- **Physics:** `swrRace_UpdateHoverPads` projects the two engine points onto the ground; the
+  lower one minus 2 becomes the pod's ground distance (`groundToPodMeasure`). That drives the
+  15-unit grounded test (terrain drag, surface speed), the lean from turning, the ZOFF < 12
+  check and the AI dive check. The cockpit point plays no part. `hoverHeight` in the handling
+  row stays the real ride-height setting; this is a small side effect at the margins (pitch,
+  crests), but it would let a look change alter a race.
+- So `racer.json` gets an optional **`ground_probe`** `{"engine": [x, y, z]}` that only the
+  ground-distance code (and the flame probe) reads. The stock dump writes each stock pod's
+  retail engine offset there (engine Z is non-zero on 7 pods: Anakin -0.44, Aldar Beedo -0.60,
+  Ark "Bumpy" Roose -0.98, Mars Guo +0.40, Ben Quadrinaros -2.22, Toy Dampner and Bullseye
+  Navior +0.08), so stock races stay exact. A custom pod without one gets a fixed standard
+  probe: a constant, never read from the model. Authors never need to touch it.
+- With transmog, B's engines are drawn at B's sockets while A's probe does the physics.
+
+### Pilot
+
+- A pilot is look only: `pilot.json` (pilot name; voice set: race lines, announcer, taunt line
+  and text, hangar lines), `puppet.gltf` (the hangar and cockpit puppet with its animations) and
+  `portrait.png`.
+- A racer's `look.json` names its default pilot by slug. The player can put any installed pilot
+  in any pod; the profile stores the choice per racer slug.
+- It's a separate choice from the variant (one active variant per pod would otherwise make a skin
+  block a pilot swap), so a pod has two cosmetic slots: variant and pilot.
+- The pod model's `pilot` node is the seat; the puppet's scale is derived from the cockpit size.
+- Records and multiplayer ignore it. Voice draws go through the cosmetic RNG stream (§1), so a
+  different voice set can't change the race.
+- Retail ties a few look values to the pilot id (AI engine loop from id parity, plume style). In
+  the spec those are racer look fields, so swapping pilots doesn't change them.
 
 ### Variant
 
@@ -136,6 +169,7 @@ writable.
   - weather = a new `look.json`;
   - HD upgrade = a new `model.gltf` plus textures;
   - pod skin = any of a racer's look files.
+- A pilot swap isn't a variant; it's its own slot (see Pilot).
 - **Transmog:** a pod can use another racer's look files as its variant: stats and cameras from
   A, look from B. Its variant list shows A's own variants plus every other racer. Standings can
   show "A (as B)". Splitscreen's "same pod" light tint compares the race identity (A).
@@ -159,15 +193,18 @@ other look values come from the model or from standard glTF features.
 | Kind | Field | Derived from |
 |---|---|---|
 | racer | Engine and cockpit sockets | Origins of `engine_*` and `cockpit` nodes |
-| racer | Fused engines (look side) | The model has no `engine_*` nodes |
+| racer | Fused engines | `engine_*` nodes with no `cable_*` / binder sockets to the cockpit, or no `engine_*` nodes |
+| racer | Pre-race sweep keyframes | `cockpit` / `engine_*` sockets and model bounds |
+| racer | Plume style | `spin` |
 | racer | Exhaust anchor and glow size | `exhaust_*` nodes, else the back face and size of each engine's bounding box |
 | racer | Cable anchors | `cable_*` empties, else the closest points between cockpit and each engine |
 | racer | Part behaviours | Node-name prefix: `glow_` (faces camera), `trail_` (stretches with speed), `cable_` (stretched between sockets); everything else rigid |
 | racer | Hangar display scale and height | Model bounds, fitted to a standard size and set on the floor |
-| racer | Pilot (puppet) scale | Puppet model bounds |
+| racer | Pilot (puppet) scale | Puppet bounds fitted to the cockpit / `pilot` seat node |
 | racer | LOD model, preview, standings portrait | Generated: decimated model, rendered preview, cropped portrait |
 | racer | Engine sound pitch | `bumpMass` (retail's own rule) |
-| racer (tool only) | Hover pads, cameras | Suggested from the `engine_*` / `cockpit` nodes and model size, written into `racer.json` |
+| racer | Ground probe | A fixed standard probe (constant, not from the model) |
+| racer (tool only) | Cameras | Suggested from the `cockpit` node and model size, written into `racer.json` |
 | track | Minimap and its density | The spline (retail draws the minimap from it) |
 | track | Holo map model, scale, offset | Generated top-down from the model, fitted to the holotable |
 | track | Suns | Directional lights in the glTF (`KHR_lights_punctual`) |
@@ -196,7 +233,7 @@ other look values come from the model or from standard glTF features.
 }
 ```
 
-- **`kind`**: `track`, `racer` or `variant`.
+- **`kind`**: `track`, `racer`, `pilot` or `variant`.
 - **`slug`** = `<owner>.<name>`. It's a stable ID, not a credit line: the owner part doesn't change
   when ownership transfers.
 - **Owner** = the account that first uploaded the package. Only the owner, and any co-maintainers
@@ -206,7 +243,7 @@ other look values come from the model or from standard glTF features.
   account and stores only the files it changed.
 - **Content hash** = sha256 over the sorted `name:sha256` lines of the kind's race files.
   Records, leaderboards and multiplayer matching key on `(slug, content hash)`, never on
-  `version`. A variant has no content hash and never enters the multiplayer handshake.
+  `version`. Pilots and variants have no content hash and never enter the multiplayer handshake.
 - **Schema check:** readers accept `schema <= SUPPORTED` and ignore unknown fields. Never use
   `== 1` (the #316 trap).
 
@@ -260,9 +297,11 @@ Animations work on stock pods with no new model, so they're the MVP.
 - Each stock track gets its own `collision.gltf` and `model.gltf` holding only its own subtree.
   Retail shares one model per planet and picks the live subtree with a collision mask by
   `planet_track_number` (0x10 / 0x20 / 0x40); the dump bakes that choice in.
-- Jinn Reeso and Cy Yunga become separate racer packages. In retail they're a select-screen key
-  combo that swaps rows 8 / 22 (Jinn also changes a hover pad); how they unlock is a progression
-  question (§7).
+- Each stock pilot becomes a pilot package, and each stock pod a racer package naming it as the
+  default pilot.
+- Jinn Reeso and Cy Yunga become separate racer and pilot packages. In retail they're a
+  select-screen key combo that swaps rows 8 / 22 (Jinn also changes an engine offset, which lands
+  in his `ground_probe`); how they unlock is a progression question (§7).
 - Stock files hash the same on every install, so an upload that reuses a stock texture uploads
   nothing for it, and junkyard never hosts retail files.
 - **Completeness test:** a stock package loaded back must race the same as retail (lockstep) and
@@ -270,12 +309,12 @@ Animations work on stock pods with no new model, so they're the MVP.
 
 ## 7. Progression
 
-- **Custom tracks and racers are always unlocked.** Stock progression stays as retail has it:
+- **Custom tracks, racers and pilots are always unlocked.** Stock progression stays as retail has it:
   - circuits and their order;
   - required place, prize multiplier, invitational jumps;
   - pilot unlocks and the cantina and AI pools;
   - Watto's shop.
-- Records and per-slug choices (variant, unlocks) live in a sidecar keyed by slug. Retail's save
+- Records and per-slug choices (variant, pilot, unlocks) live in a sidecar keyed by slug. Retail's save
   stays byte-identical.
 - **Later:** a `circuit` kind (ordered track slugs, name, colour, required place, prize
   multiplier, intro sound). Not needed for v1.
@@ -298,7 +337,7 @@ with its workarounds in their own files.
 1. `animations.json` on stock pods.
 2. Stock dump plus the completeness test.
 3. Track packages (glTF plus extras).
-4. Racer packages.
+4. Racer and pilot packages.
 5. Variants, transmog included.
 6. Junkyard upload and download.
 
@@ -315,7 +354,8 @@ hold for retail.
    under the RNG split they use the cosmetic stream (§1).
    - The SNW/NSNW region tags that switch weather on and off are collision surface tags, so they
      sit in `collision.gltf`. That's harmless; it just means moving them starts new records.
-3. **Pod sockets:** see "Hover pads vs sockets" in §2.
+3. **Pod sockets:** see "Engine positions: sockets vs ground probe" in §2. Retail offsets read
+   from `swrRacer_PodVisualData` @ 0x004c7088 (2026-11-29).
 4. **Cockpit transform:** presentation. `cockpitXf` is touched only by:
    - the pod animators (`PoddAnimateEngines`, `AnimateEngineWobble`, `AnimateSpinoutEngines`,
      `ApplyPartSinkOffset`, `PoddAnimateVariousThings`);
@@ -337,8 +377,13 @@ hold for retail.
 8. **`beachanim_vlec` (Baroonda):** an animated visual model, so it's a glTF animation in
    `model.gltf`.
 9. **Visual-row `unk64[2]`:** nothing reads it; it doesn't go in the format.
+10. **Neva Kee special cases:** all presentation (§2, fused engines).
+    `swrRace_ApplyEngineProximityPush` uses the shadow-node footprint, but only to place scrape
+    sparks.
+11. **Plume styles:** `updateExhaustPlume` switches on pilot id 4/6/16 (`steady`) and 8/10
+    (`still`).
 
 **Open:**
-10. `spline.json` format: points plus links, using the swrSpline field names; not written yet.
-11. The select screen's `flag2_part` frame (0.025 + 0.05 × racer id): what it shows, so it can
+12. `spline.json` format: points plus links, using the swrSpline field names; not written yet.
+13. The select screen's `flag2_part` frame (0.025 + 0.05 × racer id): what it shows, so it can
     get a `look.json` field.
