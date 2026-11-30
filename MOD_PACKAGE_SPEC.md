@@ -69,7 +69,7 @@ writable.
 | `track.json` | `inherit` (stock base), `planet_track_number`, `favorite_racer` (slug; see below), AI (level, spread, branch windows), trigger region grid layout (0/1/2), plus the sim fields reserved in the frozen schema | yes |
 | `collision.gltf` + `.bin` | Collision meshes (`collidable`, surface flags, magnet, strict-spline, not-racing zone), trigger nodes (id, type, settings, target node, `always_active`), load triggers | yes |
 | `spline.json` | The racing line: control points and branch links (AI, lap progress) | yes |
-| `look.json` | The frozen schema's `environment` presentation fields: planet name, holo (tilt, spin, model, moon count, icon), fog, suns (a list), skybox, weather by lap, colours, music, intro sting, ambient cues with lap-progress ranges, pre-race cutscene, fly-by (camera spline, start node), minimap (density, hidden spline-node ranges), holo map (model, scale, offset), splitscreen wide FOV, dust colour per surface, trigger FX assets, light-streak cull distance | no |
+| `look.json` | The frozen schema's `environment` presentation fields: planet name, holo (tilt, spin, model, moon count, icon), fog, suns (a list), skybox, weather by lap, colours, music, intro sting, ambient cues with lap-progress ranges, pre-race cutscene, fly-by (camera spline, start node), minimap (density, hidden spline-node ranges), holo map (model, scale, offset), splitscreen wide FOV, dust colour per surface, trigger FX assets, light-streak cull distance, author `medals` (goal times, §7) | no |
 | `model.gltf` + `.bin` | Everything you see. Fog and lighting zones, light streaks, materials (scroll, flip, blend, flipbook) | no |
 | `textures/*.png`, `music.ogg`, `sounds/*.wav`, `preview.png` | Assets referenced from the above | no |
 
@@ -498,8 +498,13 @@ x normal / fair / winner-takes-all); circuit names and intro sounds
         {"track": "lightningpirate.mute-city", "unlock_next_at": 3,
          "settings": {"laps": 5, "mirror": true, "ai_level": 0.8,
                       "player": [{"stat": "maxSpeed", "op": "add", "value": -20}]},
+         "medals": {"by": "total", "gold": "2:41.500", "silver": "2:50.000", "bronze": "3:05.000"},
          "rewards": [{"racer": "stock.sebulba", "place": 1},
-                     {"truguts": 500, "place": 3}]}
+                     {"truguts": 500, "place": 3},
+                     {"part": "stock.dual-20-pcx", "medal": "gold"}]},
+        {"track": "lightningpirate.salt-flats", "settings": {"racers": 1},
+         "medals": {"by": "lap", "gold": "0:31.200", "silver": "0:33.000", "bronze": "0:36.000"},
+         "unlock_next_at": {"medal": "bronze"}}
       ]
     },
     {"id": "invitational", "tracks": [
@@ -513,18 +518,38 @@ x normal / fair / winner-takes-all); circuit names and intro sounds
 - **Tracks are soft slug references**, like `favorite_racer`. A missing track shows as a locked
   "not installed" slot, so a campaign is never a load-time dependency. `mod.json` may list the
   slugs it uses as a *fetch hint*: the downloader offers to pull the missing ones from junkyard.
-- **Everything is placement-based**, as in retail:
-  - `unlock_next_at`: the place needed (or better) to open the next track. Default 4; 3 on a
-    circuit's last track (finishing the circuit). The stock dump writes retail's values.
-  - `rewards`: each reward has a `place` (default 1), so a pod can need a win while a trugut
-    bonus only needs a podium. Kinds: `truguts`, `racer`, `pilot`, `part`.
+- **Goals: place, medal, or both.** Every unlock and reward takes a *goal*:
+  - `place`: finish at that place or better (retail's only goal).
+  - `medal`: beat a goal time (`bronze`, `silver` or `gold`).
+  - Both keys in one goal = both must hold (win *and* gold). A list of goals = any one is
+    enough (`[{"place": 1}, {"medal": "gold"}]`: win it or beat the clock).
+- **Medal times** sit on the entry: `medals {by, gold, silver, bronze}`.
+  - `by`: `total` (race time) or `lap` (best lap). Times are `m:ss.mmm` strings.
+  - Medals work in a full field or in a solo time trial (`settings.racers: 1`).
+  - A track's `look.json` may carry author `medals` too (not `track.json`, which is hashed), shown in free play at retail settings (3 laps,
+    no modifiers) and used as the default for campaign entries at those settings. An entry
+    with other settings must set its own, since laps and modifiers change the times. Stock
+    tracks have none until someone authors them (a `stock` medals file can add them later).
+  - Medal times are goals, not race data: they're not in the track hash or the settings hash,
+    so retuning a medal never splits the leaderboard.
+  - Timing uses the race's own total and lap times (the values the results screen shows), so
+    medals are exact under fixed-timestep physics.
+  - Best medal per entry is saved with the campaign's progress; the track list shows it next to
+    the best place.
+- **Unlocks and rewards:**
+  - `unlock_next_at`: the goal to open the next track. A bare number means a place. Default 4;
+    3 on a circuit's last track (finishing the circuit). The stock dump writes retail's values.
+  - `rewards`: each reward has its goal (default `{"place": 1}`), so a pod can need a win while
+    a trugut bonus only needs a podium and a part needs gold. Kinds: `truguts`, `racer`,
+    `pilot`, `part`. A reward is given once, the first time its goal is met.
   - Without `rewards`, retail's rule applies: **1st** place unlocks the track's
     `favorite_racer`.
   - `unlocked_by` on a circuit or a track entry: `circuits_completed` (finished the last track at
-    its `unlock_next_at`), `tracks` (`[{"track": slug, "place": n}]`) or `placed` (`{"circuits":
-    [...], "place": n}`: every track in those circuits at that place or better). Several keys
-    = all must hold. This is the shape Galactic Racer's events use (`UnlockedBy` /
-    `UnlocksWhenWon`).
+    its `unlock_next_at`), `tracks` (`[{"track": slug, <goal>}]`), `placed` (`{"circuits":
+    [...], "place": n}`: every track in those circuits at that place or better) or `medals`
+    (`{"circuits": [...], "medal": "gold", "count": n}`: n gold-or-better medals there; no
+    `count` = all of them). Several keys = all must hold. This is the shape Galactic Racer's
+    events use (`UnlockedBy` / `UnlocksWhenWon`).
   - Retail Invitational in this shape: finishing each of the first three circuits opens one
     Invitational track; 1st on all 21 non-Invitational tracks opens the fourth.
 - **Unlocks are scoped to the campaign.** Each campaign has its own roster and progress:
