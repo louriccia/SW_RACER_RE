@@ -163,6 +163,22 @@ writable.
 (Retail values, read from the standalone src. `stat` and `op` are fixed per category in v1; a
 pod changes `steps` and `clamp`. Letting a category drive a different stat is a later idea.)
 
+**Modifiers: one shape for every stat change.** An upgrade entry is an instance of a general
+modifier, the same idea as Galactic Racer's tune sets (`stat path, operation, value`), which
+serve its upgrades, traits, status effects and difficulty alike:
+
+```json
+{"stat": "maxSpeed", "op": "add", "value": 40, "clamp": [450, 650]}
+```
+- `stat` = a handling field name (the `PodHandlingData` names); `op` = `add`, `scale`
+  (`stat * (1 - value)`, retail's form), `mul` or `set`; `clamp` optional.
+- An upgrade category is a modifier with one value per level (`steps`), multiplied by part
+  health.
+- Later users of the same shape, with no new format: difficulty and handicaps (player and AI
+  modifier lists), game-mode Rules, status effects. Anything that changes a stat this way is
+  race data and goes in a race file.
+- Stock paths keep retail's exact float expressions; the generic path only runs for custom data.
+
 **Engine positions: sockets vs ground probe.**
 - Retail uses one pair of offsets (`swrRacer_PodVisualData` `hoverPadOffsetA` = cockpit,
   `hoverPadOffsetB` = engine, mirrored in X) for both drawing and one physics measurement.
@@ -235,6 +251,28 @@ written.)
   show "A (as B)". Splitscreen's "same pod" light tint compares the race identity (A).
 - Variants never touch race files. Records ignore them. In multiplayer they're cosmetic and each
   player picks their own; a player who lacks one sees the target's default look.
+
+### Livery
+
+Taken from Galactic Racer, where a livery is three independent picks (palette, pattern, patina)
+shared across vehicles. Colourways then need no texture editing.
+
+- **Pattern** = a mask texture in the model. A material opts in with
+  `extras.swr.livery: {"mask": "textures/hull_mask.png", "uv": 1}`. Mask channels R, G and B
+  tint with palette colours 1, 2 and 3 over the base texture; where the mask is empty the base
+  texture shows. A variant can ship a different mask (a new pattern) like any look file.
+- **Palette** = three colours. A shared `palettes` list ships with the stock content; the player
+  can also pick custom colours.
+- **Finish** = `paint`, `metal`, `rust` or `gold`: a roughness / metal preset over the tinted
+  areas.
+- A racer's `look.json` sets the default (`"livery": {"palette": ["#c8b9a0", "#a03824",
+  "#595959"], "finish": "paint"}`). The player's pick is stored per racer slug, a third cosmetic
+  slot next to variant and pilot.
+- **Multiplayer:** a livery is three colours and a word, so it travels in the session handshake
+  and everyone sees each player's colours, even without any extra files. (Variants and pilots
+  still fall back to the default look for a player who lacks them.)
+- Stock pods have no masks, so a livery changes nothing until a model (an HD variant, say)
+  ships one. Needs the mask blend in our renderer.
 
 **Whole-file rule:** any change to a race file starts new records; look files never do.
 
@@ -310,6 +348,10 @@ other look values come from the model or from standard glTF features.
 - **Authoring check:** the game ignores unknown keys, but the tool (and a game log line) warns
   about any key it doesn't know or never reads, so typos and dead fields get caught. Revenge
   reads `ChariotWeight` from every pod and never uses it.
+- **Display text** (names, descriptions, taunt text, variant labels) is either a string or a map
+  of language code to string: `"name": {"en": "Storm Runner", "fr": "Coureur d'orage"}`. The
+  game uses the player's language, then `en`, then the first entry. Pilot voice categories can
+  be language maps of file lists the same way, which fits our EFIGS voice support.
 
 ## 4. glTF `extras`
 
@@ -459,3 +501,14 @@ hold for retail.
 15. **Hand IK:** `hand_l` / `hand_r` need new puppet code (retail puppets play fixed
     animations); until then the nodes are read but unused.
 16. **Upgrade categories driving other stats** (see Upgrades in §2).
+
+**Later (ideas from the Galactic Racer datamine, 2026-11-30):**
+17. **Engine sound sets:** a named, shareable set of loops by speed band (idle, low, mid, high,
+    top, boosted) plus an exhaust layer, instead of retail's one pitched loop.
+18. **Mix parts between pods:** e.g. one pod's engines on another's cockpit, as a look pick.
+    Sockets already make this possible (Galactic Racer assembles podracers from part slots too,
+    though it locks them).
+19. **Wear masks:** a per-part mask (curvature, chips, occlusion) for grime and scuffs on top of
+    the livery.
+20. **Event rules** (`when <event> -> <action>(params)`, as Galactic Racer's traits and affixes
+    use) for game-mode Rules, built on the modifier shape.
