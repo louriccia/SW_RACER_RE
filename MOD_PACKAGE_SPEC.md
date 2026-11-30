@@ -69,7 +69,7 @@ writable.
 | `track.json` | `inherit` (stock base), `planet_track_number`, `favorite_racer` (slug; see below), AI (level, spread, branch windows), trigger region grid layout (0/1/2), plus the sim fields reserved in the frozen schema | yes |
 | `collision.gltf` + `.bin` | Collision meshes (`collidable`, surface flags, magnet, strict-spline, not-racing zone), trigger nodes (id, type, settings, target node, `always_active`), load triggers | yes |
 | `spline.json` | The racing line: control points and branch links (AI, lap progress) | yes |
-| `look.json` | The frozen schema's `environment` presentation fields: planet name, holo (tilt, spin, model, moon count, icon), fog, suns (a list), skybox, weather by lap, colours, music, intro sting, ambient cues with lap-progress ranges, pre-race cutscene, fly-by (camera spline, start node), minimap (density, hidden spline-node ranges), holo map (model, scale, offset), splitscreen wide FOV, dust colour per surface, trigger FX assets, light-streak cull distance, author `medals` (goal times, §7) | no |
+| `look.json` | The frozen schema's `environment` presentation fields: planet name, holo (tilt, spin, model, moon count, icon), fog, suns (a list), skybox, weather by lap, colours, music, intro sting, ambient cues with lap-progress ranges, pre-race cutscene, fly-by (camera spline, start node), minimap (density, hidden spline-node ranges), holo map (model, scale, offset), splitscreen wide FOV, dust colour per surface, trigger FX assets, light-streak cull distance, `medals` (goal times, see below) | no |
 | `model.gltf` + `.bin` | Everything you see. Fog and lighting zones, light streaks, materials (scroll, flip, blend, flipbook) | no |
 | `textures/*.png`, `music.ogg`, `sounds/*.wav`, `preview.png` | Assets referenced from the above | no |
 
@@ -77,6 +77,18 @@ writable.
   racer. It's a soft reference: if that racer isn't installed, the field is ignored, so packages
   still don't depend on each other. The slug string is part of `track.json`, so changing it
   starts new records.
+- **`medals`** are the track's goal times, set by the author:
+  `{"laps": 3, "total": ["2:05.000", "2:12.000", "2:25.000"], "lap": ["0:40.100", "0:42.500", "0:46.000"]}`
+  (gold, silver, bronze; `m:ss.mmm`; either list optional).
+  - `total` is race time at `laps` laps (default 3); `lap` is best lap and holds at any lap count.
+  - They hold in a full field or a solo time trial, mirrored or not, with no modifiers.
+  - Shown in free play, time trial and campaigns. The best medal earned is saved with the
+    track's records, keyed on (slug, hash) like them.
+  - They're in `look.json`, not `track.json`, on purpose: they're goals, not race data, so
+    retuning a medal never changes the track hash or splits its leaderboard. An author who
+    changes the geometry bumps the hash anyway and retunes the medals in the same version.
+  - Stock tracks have none until someone authors them; the stock dump can ship a community
+    `medals` set as stock look data.
 - **AI branch windows** replace retail's fixed script ids 1..6 (`swrRace_AutopilotSteer`,
   `swrRace_UpdatePlayerControl`): a list of lap-fraction ranges, each with the spline branch to
   force, and whether it also applies to the player (retail scripts 5 and 6 do).
@@ -498,12 +510,11 @@ x normal / fair / winner-takes-all); circuit names and intro sounds
         {"track": "lightningpirate.mute-city", "unlock_next_at": 3,
          "settings": {"laps": 5, "mirror": true, "ai_level": 0.8,
                       "player": [{"stat": "maxSpeed", "op": "add", "value": -20}]},
-         "medals": {"by": "total", "gold": "2:41.500", "silver": "2:50.000", "bronze": "3:05.000"},
+         "medals": {"laps": 5, "total": ["4:31.500", "4:45.000", "5:10.000"]},
          "rewards": [{"racer": "stock.sebulba", "place": 1},
                      {"truguts": 500, "place": 3},
                      {"part": "stock.dual-20-pcx", "medal": "gold"}]},
-        {"track": "lightningpirate.salt-flats", "settings": {"racers": 1},
-         "medals": {"by": "lap", "gold": "0:31.200", "silver": "0:33.000", "bronze": "0:36.000"},
+        {"track": "lightningpirate.salt-flats", "settings": {"racers": 1}, "medal_by": "lap",
          "unlock_next_at": {"medal": "bronze"}}
       ]
     },
@@ -523,19 +534,17 @@ x normal / fair / winner-takes-all); circuit names and intro sounds
   - `medal`: beat a goal time (`bronze`, `silver` or `gold`).
   - Both keys in one goal = both must hold (win *and* gold). A list of goals = any one is
     enough (`[{"place": 1}, {"medal": "gold"}]`: win it or beat the clock).
-- **Medal times** sit on the entry: `medals {by, gold, silver, bronze}`.
-  - `by`: `total` (race time) or `lap` (best lap). Times are `m:ss.mmm` strings.
-  - Medals work in a full field or in a solo time trial (`settings.racers: 1`).
-  - A track's `look.json` may carry author `medals` too (not `track.json`, which is hashed), shown in free play at retail settings (3 laps,
-    no modifiers) and used as the default for campaign entries at those settings. An entry
-    with other settings must set its own, since laps and modifiers change the times. Stock
-    tracks have none until someone authors them (a `stock` medals file can add them later).
-  - Medal times are goals, not race data: they're not in the track hash or the settings hash,
-    so retuning a medal never splits the leaderboard.
+- **Medal times come from the track** (its `medals`, §2). A campaign entry only picks which
+  list counts (`medal_by`: `total` by default, or `lap`) and may override the times with its
+  own `medals` (same shape).
+  - The track's medals apply when the entry has no modifiers; its `total` times also need the
+    entry's lap count to match. Otherwise the entry must set its own `medals`, and without them
+    the entry has no medal goals (the authoring check warns if a goal needs one).
+  - Like the track's, entry medals are goals, not race data: not in the settings hash.
   - Timing uses the race's own total and lap times (the values the results screen shows), so
     medals are exact under fixed-timestep physics.
-  - Best medal per entry is saved with the campaign's progress; the track list shows it next to
-    the best place.
+  - The campaign saves its own best medal per entry with its progress (scoped like unlocks); the
+    track list shows it next to the best place.
 - **Unlocks and rewards:**
   - `unlock_next_at`: the goal to open the next track. A bare number means a place. Default 4;
     3 on a circuit's last track (finishing the circuit). The stock dump writes retail's values.
