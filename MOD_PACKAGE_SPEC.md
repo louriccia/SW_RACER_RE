@@ -52,7 +52,7 @@ upgrades, pod skins and pod transmog.
 ## 2. Kinds and files
 
 ```
-<game>/tracks/<slug>/    mod.json  track.json  collision.gltf  spline.json  look.json  model.gltf  model.bin  textures/*.png  music.ogg  sounds/*.wav  preview.png
+<game>/tracks/<slug>/    mod.json  track.json  collision.gltf  spline.json  look.json  model.gltf  model.bin  textures/*.png  music.ogg  sounds/*.wav  preview.png  [validation.rep]
 <game>/racers/<slug>/    mod.json  racer.json  look.json  model.gltf  model.bin  [model_lod.gltf]  textures/*.png  animations.json  sounds/  portrait.png  preview.png
 <game>/pilots/<slug>/    mod.json  pilot.json  puppet.gltf  puppet.bin  [textures/*.png]  [sounds/]  portrait.png
 <game>/variants/<slug>/  mod.json  variant.json  <any look files of the target>
@@ -72,14 +72,33 @@ writable.
 | `look.json` | The frozen schema's `environment` presentation fields: planet name, holo (tilt, spin, model, moon count, icon), fog, suns (a list), skybox, weather by lap, colours, music, intro sting, ambient cues with lap-progress ranges, pre-race cutscene, fly-by (camera spline, start node), minimap (density, hidden spline-node ranges), holo map (model, scale, offset), splitscreen wide FOV, dust colour per surface, trigger FX assets, light-streak cull distance, `medals` (goal times, see below) | no |
 | `model.gltf` + `.bin` | Everything you see. Fog and lighting zones, light streaks, materials (scroll, flip, blend, flipbook) | no |
 | `textures/*.png`, `music.ogg`, `sounds/*.wav`, `preview.png` | Assets referenced from the above | no |
+| `validation.rep` | The author's validation run (see below) | no |
 
 - **`favorite_racer`** sets the pace-setter AI and roster slot 1, and winning there unlocks that
   racer. It's a soft reference: if that racer isn't installed, the field is ignored, so packages
   still don't depend on each other. The slug string is part of `track.json`, so changing it
   starts new records.
-- **`medals`** are the track's goal times, set by the author:
+- **Validation run** (from Trackmania, where a map can't be published until its author has
+  finished it): `validation.rep` is a replay of the author finishing the track at its medal
+  `laps`, with no modifiers.
+  - It records what it was driven on: track slug + content hash, racer slug + hash, upgrades,
+    seed, then the inputs per physics tick. It isn't hashed itself (it names the hash it
+    validates), so it sits with the look files.
+  - It proves the track can be finished and sets the **author time** (total and best lap): a
+    fourth medal tier above gold.
+  - Our fixed-timestep physics replays exactly, so the game (or junkyard) re-runs it to check
+    the finish and the time. A replay that doesn't finish, or names another hash, doesn't
+    validate.
+  - Changing a race file changes the hash, so the author drives a new validation run, as in
+    Trackmania. Look-only edits keep it.
+  - Without one the track still plays locally and is marked "not validated"; junkyard requires
+    one (§8). Stock tracks need none.
+- **`medals`** are the track's goal times:
   `{"laps": 3, "total": ["2:05.000", "2:12.000", "2:25.000"], "lap": ["0:40.100", "0:42.500", "0:46.000"]}`
   (gold, silver, bronze; `m:ss.mmm`; either list optional).
+  - Default: derived from the author time with Trackmania's rule, gold x1.06, silver x1.2,
+    bronze x1.5, each rounded up to the next whole second. The author can set any of them by
+    hand instead.
   - `total` is race time at `laps` laps (default 3); `lap` is best lap and holds at any lap count.
   - They hold in a full field or a solo time trial, mirrored or not, with no modifiers.
   - Shown in free play, time trial and campaigns. The best medal earned is saved with the
@@ -392,6 +411,12 @@ other look values come from the model or from standard glTF features.
   Records, leaderboards and multiplayer matching key on `(slug, content hash)`, never on
   `version`. Pilots and variants have no content hash and never enter the multiplayer handshake.
   A campaign entry's race settings join the race key as a settings hash (§7).
+- **Replays and ghosts** key on the same `(slug, content hash, settings hash)` as records. A
+  replay or ghost from another version of a track or racer doesn't load against this one; the
+  game shows it as "other version" (Trackmania flags these the same way).
+- **`tags`**: optional list of lowercase words (`["technical", "desert", "short"]`) for junkyard
+  search and filters. Display only, not hashed; junkyard suggests a common list. A themed
+  collection of tracks ("map pack") is a campaign (§7).
 - **Schema check:** readers accept `schema <= SUPPORTED` and ignore unknown fields. Never use
   `== 1` (the #316 trap).
 - **Authoring check:** the game ignores unknown keys, but the tool (and a game log line) warns
@@ -611,6 +636,9 @@ into Amateur, make a hard-mode remix) or, later, a circuit builder in the hangar
   Uploads go through the #314 Discord sign-in.
 - A zip anyone shares installs exactly like a download: unpack, hash, move into the store, keep
   the `mod.json`.
+- **Track uploads need a validation run** for the uploaded hash. Junkyard re-runs it before
+  listing the version. That needs the standalone sim (swe1r-recomp) running headless on the
+  server; until then, the game checks it on download and shows "not validated" on failure.
 - Moderation and takedown: backend question, outside this spec.
 
 ## 9. Where it gets built
@@ -693,3 +721,11 @@ hold for retail.
     the livery.
 20. **Event rules** (`when <event> -> <action>(params)`, as Galactic Racer's traits and affixes
     use) for game-mode Rules, built on the modifier shape.
+
+**Later (ideas from Trackmania, 2026-11-30):**
+21. **Game-mode compatibility:** a game mode lists the track features it needs (branches, a
+    finish, trigger kinds) and the track list hides tracks that lack them, like Trackmania's
+    map types.
+22. **Curation on junkyard:** awards, and picked tracks (a "track of the week") shown in-game.
+23. **Racer validation:** a racer package could ship a validation run on a stock track, to prove
+    it finishes and to give it a reference time.
