@@ -1,10 +1,10 @@
-# Mod Package Spec (tracks, racers, pilots, variants)
+# Mod Package Spec (tracks, racers, pilots, variants, campaigns)
 
 **Status:** design, agreed 2026-11-27/29. Planning only; nothing reads this yet.
 **Rule:** pick the design that is simpler and still covers everything. Add a mechanism only for a
 real, named gap.
 **Relation to other docs:**
-- Uses the `mod.json` shape from `MODDING_API_ROADMAP.md` (Hosting and distribution) with four
+- Uses the `mod.json` shape from `MODDING_API_ROADMAP.md` (Hosting and distribution) with five
   new `kind`s.
 - For content packages it replaces `depends` / `depends_on`, library packs and cross-package
   references from `MODDING_ARCHITECTURE.md` §4: files shared by hash cover all of those.
@@ -28,6 +28,8 @@ real, named gap.
 - Every track and racer is **race files** (hashed; they key records and multiplayer) plus **look
   files** (free to swap).
 - A **pilot** is a look-only package (names, voice, puppet, portrait) that can sit in any pod.
+- A **campaign** is circuits of track slugs with unlock rules, payouts, rewards and race
+  settings (§7).
 - A **variant** is a small package that targets a track or racer and replaces some of its look
   files.
 
@@ -54,6 +56,7 @@ upgrades, pod skins and pod transmog.
 <game>/racers/<slug>/    mod.json  racer.json  look.json  model.gltf  model.bin  [model_lod.gltf]  textures/*.png  animations.json  sounds/  portrait.png  preview.png
 <game>/pilots/<slug>/    mod.json  pilot.json  puppet.gltf  puppet.bin  [textures/*.png]  [sounds/]  portrait.png
 <game>/variants/<slug>/  mod.json  variant.json  <any look files of the target>
+<game>/campaigns/<slug>/ mod.json  campaign.json  [sounds/]  [preview.png]
 ```
 
 There's also a per-user fallback in `%LOCALAPPDATA%\SW_RACER_RE\` for a game folder that isn't
@@ -365,7 +368,7 @@ other look values come from the model or from standard glTF features.
 }
 ```
 
-- **`kind`**: `track`, `racer`, `pilot` or `variant`.
+- **`kind`**: `track`, `racer`, `pilot`, `variant` or `campaign`.
 - **`slug`** = `<owner>.<name>`. It's a stable ID, not a credit line: the owner part doesn't change
   when ownership transfers.
 - **Owner** = the account that first uploaded the package. Only the owner, and any co-maintainers
@@ -376,6 +379,7 @@ other look values come from the model or from standard glTF features.
 - **Content hash** = sha256 over the sorted `name:sha256` lines of the kind's race files.
   Records, leaderboards and multiplayer matching key on `(slug, content hash)`, never on
   `version`. Pilots and variants have no content hash and never enter the multiplayer handshake.
+  A campaign entry's race settings join the race key as a settings hash (§7).
 - **Schema check:** readers accept `schema <= SUPPORTED` and ignore unknown fields. Never use
   `== 1` (the #316 trap).
 - **Authoring check:** the game ignores unknown keys, but the tool (and a game log line) warns
@@ -447,17 +451,94 @@ Animations work on stock pods with no new model, so they're the MVP.
 - **Completeness test:** a stock package loaded back must race the same as retail (lockstep) and
   draw the same (texture_hash). If something can't be expressed, the format has a gap.
 
-## 7. Progression
+## 7. Progression and campaigns
 
-- **Custom tracks, racers and pilots are always unlocked.** Stock progression stays as retail has it:
-  - circuits and their order;
-  - required place, prize multiplier, invitational jumps;
-  - pilot unlocks and the cantina and AI pools;
-  - Watto's shop.
-- Records and per-slug choices (variant, pilot, unlocks) live in a sidecar keyed by slug. Retail's save
-  stays byte-identical.
-- **Later:** a `circuit` kind (ordered track slugs, name, colour, required place, prize
-  multiplier, intro sound). Not needed for v1.
+- **Custom tracks, racers and pilots are always unlocked** in free play.
+- Records and per-slug choices (variant, pilot, livery, unlocks) live in a sidecar keyed by slug.
+  Retail's save stays byte-identical.
+
+### Campaign kind
+
+A campaign is an editable career: circuits of tracks, unlock rules, payouts, rewards and the race
+settings each race uses.
+
+```
+<game>/campaigns/<slug>/  mod.json  campaign.json  [sounds/]  [preview.png]
+```
+
+**What retail hard-codes** (standalone src): 4 circuits (`SWR_CIRCUIT_COUNT`) of up to 7 tracks
+(`SWR_TRACKS_PER_CIRCUIT`, counts in `g_aTracksInCircuits`, order in `g_aTrackIDs`); each track's
+favourite pilot (`g_aTrackInfos`), unlocked by beating them there; the `Winnings` table (4 places
+x normal / fair / winner-takes-all); circuit names and intro sounds
+(`swrObjHang_circuitIntroSfx`); progress as save-profile bitfields (`tracksUnlocked[3]`,
+`beatTrackPlace[4]` at 2 bits per track, `circuitsCompleted` with bit 3 = Invitational unlocked,
+`pilotsUnlocked` default 0x22e01, `truguts` default 400, pit droids, upgrades).
+
+```json
+{
+  "schema": 1,
+  "name": {"en": "Outer Rim Cup"},
+  "start": {"truguts": 400, "pit_droids": 1, "pilots": ["stock.anakin"], "upgrades": "stock"},
+  "payouts": {
+    "fair":             [500, 300, 200, 100],
+    "skilled":          [800, 400, 100, 0],
+    "winner_takes_all": [1300, 0, 0, 0]
+  },
+  "settings": {"laps": 3, "racers": 12, "ai_level": "track"},
+  "circuits": [
+    {
+      "id": "amateur", "name": {"en": "Amateur"}, "colour": "#4a90d0", "intro": "sounds/amateur.wav",
+      "unlocked_by": null,
+      "payout_scale": 1.0,
+      "tracks": [
+        {"track": "stock.boonta-training", "unlock_next_at": 4},
+        {"track": "lightningpirate.mute-city",
+         "settings": {"laps": 5, "mirror": true, "ai_level": 0.8,
+                      "player": [{"stat": "maxSpeed", "op": "add", "value": -20}]},
+         "rewards": ["pilot:stock.sebulba", "truguts:500"]}
+      ]
+    },
+    {"id": "invitational", "unlocked_by": {"circuits_won": ["amateur"]}, "tracks": ["..."]}
+  ]
+}
+```
+
+- **Tracks are soft slug references**, like `favorite_racer`. A missing track shows as a locked
+  "not installed" slot, so a campaign is never a load-time dependency. `mod.json` may list the
+  slugs it uses as a *fetch hint*: the downloader offers to pull the missing ones from junkyard.
+- **Unlock rules and rewards sit on each entry** (the shape Galactic Racer's events use with
+  `UnlockedBy` / `UnlocksWhenWon`): `unlock_next_at` (place needed to open the next track),
+  `unlocked_by` on a circuit (`circuits_won`, `circuits_completed`, `tracks_won`), and `rewards`
+  (truguts, pilot, racer, part). Without `rewards`, retail's rule applies: beating the track's
+  `favorite_racer` unlocks them.
+- **Payouts** are named place tables with a per-circuit scale; the player picks the mode per race
+  as in retail.
+- **No caps:** any number of circuits and tracks.
+- **Shop:** Watto's parts and prices stay global in v1. A later `shop` block can give a campaign
+  its own inventory and prices.
+
+**Race settings.** A campaign can set custom race settings: a campaign-wide `settings` block,
+overridden per circuit and per track entry.
+- Fields: `laps`, `mirror`, `racers` (field size), `ai_level` (`"track"` = the track's own, or a
+  number), `ai_spread`, and modifier lists (the modifier shape, §2) for `player` and `ai`, e.g.
+  handicaps, a top-speed cap or a no-boost rule. Later: any game-mode Rules.
+- **Records:** settings are race data, so each race keys on `(track slug, track hash, settings
+  hash)`. Retail's options (laps, mirror) keep their usual records; any other setting gives the
+  run its own board, named after the campaign entry. Free play is the empty-settings case.
+- **Multiplayer:** the settings travel in the session handshake with the track identity, so every
+  player races the same rules.
+- Stock paths keep retail's exact behaviour when a setting is at its retail value.
+
+**Saves:** the stock campaign uses retail's save, byte-identical. Custom campaigns keep progress
+in the sidecar keyed by campaign slug, so several can run side by side.
+
+**Stock dump:** retail's own career is written out as `stock.campaign`. Completeness test: playing
+it must unlock, pay and progress exactly like retail. Still to read from src for the dump: the
+place retail needs to open the next track, and the exact Invitational unlock rule.
+
+**Editing:** by hand (one JSON of slugs and numbers: reorder stock tracks, drop a custom track
+into Amateur, make a hard-mode remix) or, later, a circuit builder in the hangar that writes
+`campaign.json` from the installed tracks.
 
 ## 8. Hosting
 
@@ -479,7 +560,8 @@ with its workarounds in their own files.
 3. Track packages (glTF plus extras).
 4. Racer and pilot packages.
 5. Variants, transmog included.
-6. Junkyard upload and download.
+6. Campaigns (stock dump first, then custom).
+7. Junkyard upload and download.
 
 ## 10. Checked in src (2026-11-28) and still open
 
