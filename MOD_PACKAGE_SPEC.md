@@ -468,7 +468,9 @@ settings each race uses.
 
 **What retail hard-codes** (standalone src): 4 circuits (`SWR_CIRCUIT_COUNT`) of up to 7 tracks
 (`SWR_TRACKS_PER_CIRCUIT`, counts in `g_aTracksInCircuits`, order in `g_aTrackIDs`); each track's
-favourite pilot (`g_aTrackInfos`), unlocked by beating them there; the `Winnings` table (4 places
+favourite pilot (`g_aTrackInfos`), unlocked by winning there; the place needed to open the next
+track (`swrObjHang_GetRequiredPlaceToProceed` @ 0x00440a00, read 2026-11-30: 4th or better, but
+3rd or better on a circuit's last track and in Invitational); the `Winnings` table (4 places
 x normal / fair / winner-takes-all); circuit names and intro sounds
 (`swrObjHang_circuitIntroSfx`); progress as save-profile bitfields (`tracksUnlocked[3]`,
 `beatTrackPlace[4]` at 2 bits per track, `circuitsCompleted` with bit 3 = Invitational unlocked,
@@ -478,7 +480,8 @@ x normal / fair / winner-takes-all); circuit names and intro sounds
 {
   "schema": 1,
   "name": {"en": "Outer Rim Cup"},
-  "start": {"truguts": 400, "pit_droids": 1, "pilots": ["stock.anakin"], "upgrades": "stock"},
+  "start": {"truguts": 400, "pit_droids": 1, "upgrades": "stock",
+            "racers": ["stock.anakin", "stock.teemto", "lightningpirate.zephyr"]},
   "payouts": {
     "fair":             [500, 300, 200, 100],
     "skilled":          [800, 400, 100, 0],
@@ -492,13 +495,17 @@ x normal / fair / winner-takes-all); circuit names and intro sounds
       "payout_scale": 1.0,
       "tracks": [
         {"track": "stock.boonta-training", "unlock_next_at": 4},
-        {"track": "lightningpirate.mute-city",
+        {"track": "lightningpirate.mute-city", "unlock_next_at": 3,
          "settings": {"laps": 5, "mirror": true, "ai_level": 0.8,
                       "player": [{"stat": "maxSpeed", "op": "add", "value": -20}]},
-         "rewards": ["pilot:stock.sebulba", "truguts:500"]}
+         "rewards": [{"racer": "stock.sebulba", "place": 1},
+                     {"truguts": 500, "place": 3}]}
       ]
     },
-    {"id": "invitational", "unlocked_by": {"circuits_won": ["amateur"]}, "tracks": ["..."]}
+    {"id": "invitational", "tracks": [
+      {"track": "stock.the-gauntlet", "unlocked_by": {"circuits_completed": ["amateur"]}},
+      {"track": "stock.inferno", "unlocked_by": {"placed": {"circuits": ["amateur"], "place": 1}}}
+    ]}
   ]
 }
 ```
@@ -506,11 +513,31 @@ x normal / fair / winner-takes-all); circuit names and intro sounds
 - **Tracks are soft slug references**, like `favorite_racer`. A missing track shows as a locked
   "not installed" slot, so a campaign is never a load-time dependency. `mod.json` may list the
   slugs it uses as a *fetch hint*: the downloader offers to pull the missing ones from junkyard.
-- **Unlock rules and rewards sit on each entry** (the shape Galactic Racer's events use with
-  `UnlockedBy` / `UnlocksWhenWon`): `unlock_next_at` (place needed to open the next track),
-  `unlocked_by` on a circuit (`circuits_won`, `circuits_completed`, `tracks_won`), and `rewards`
-  (truguts, pilot, racer, part). Without `rewards`, retail's rule applies: beating the track's
-  `favorite_racer` unlocks them.
+- **Everything is placement-based**, as in retail:
+  - `unlock_next_at`: the place needed (or better) to open the next track. Default 4; 3 on a
+    circuit's last track (finishing the circuit). The stock dump writes retail's values.
+  - `rewards`: each reward has a `place` (default 1), so a pod can need a win while a trugut
+    bonus only needs a podium. Kinds: `truguts`, `racer`, `pilot`, `part`.
+  - Without `rewards`, retail's rule applies: **1st** place unlocks the track's
+    `favorite_racer`.
+  - `unlocked_by` on a circuit or a track entry: `circuits_completed` (finished the last track at
+    its `unlock_next_at`), `tracks` (`[{"track": slug, "place": n}]`) or `placed` (`{"circuits":
+    [...], "place": n}`: every track in those circuits at that place or better). Several keys
+    = all must hold. This is the shape Galactic Racer's events use (`UnlockedBy` /
+    `UnlocksWhenWon`).
+  - Retail Invitational in this shape: finishing each of the first three circuits opens one
+    Invitational track; 1st on all 21 non-Invitational tracks opens the fourth.
+- **Unlocks are scoped to the campaign.** Each campaign has its own roster and progress:
+  - The roster is `start.racers` plus what that campaign's rewards have given. Default when
+    `start.racers` is left out: every installed racer.
+  - To lock a racer, leave it out of `start.racers` and give it as a reward. It stays locked in
+    that campaign even if the player has it in retail, free play or another campaign.
+  - Unlocks earned in a campaign stay in that campaign; they never reach free play or other
+    campaigns.
+  - The stock campaign keeps retail's unlocks (and so retail's free-play roster, which reads the
+    same save). Custom racers are always unlocked in free play.
+  - Pilots work the same way through `start.pilots` and `pilot` rewards. Left out = every
+    installed pilot (they're cosmetic, so most campaigns won't lock them).
 - **Payouts** are named place tables with a per-circuit scale; the player picks the mode per race
   as in retail.
 - **No caps:** any number of circuits and tracks.
@@ -530,11 +557,15 @@ overridden per circuit and per track entry.
 - Stock paths keep retail's exact behaviour when a setting is at its retail value.
 
 **Saves:** the stock campaign uses retail's save, byte-identical. Custom campaigns keep progress
-in the sidecar keyed by campaign slug, so several can run side by side.
+in the sidecar keyed by campaign slug (truguts, pit droids, parts, roster, best place per track,
+circuits completed), so several can run side by side without sharing anything.
 
 **Stock dump:** retail's own career is written out as `stock.campaign`. Completeness test: playing
-it must unlock, pay and progress exactly like retail. Still to read from src for the dump: the
-place retail needs to open the next track, and the exact Invitational unlock rule.
+it must unlock, pay and progress exactly like retail. Retail rules read from src 2026-11-30
+(`swrRace` results screen): next track at 4th or better (3rd on a circuit's last track and in
+Invitational); a circuit's first completion jumps to its Invitational track; 1st on all 21
+non-Invitational tracks opens the fourth; the favourite racer unlocks on 1st only (retail quirk:
+favourite pilot id 2 only unlocks on track index 1, which the dump writes as one plain reward).
 
 **Editing:** by hand (one JSON of slugs and numbers: reorder stock tracks, drop a custom track
 into Amateur, make a hard-mode remix) or, later, a circuit builder in the hangar that writes
