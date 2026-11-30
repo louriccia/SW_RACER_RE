@@ -92,9 +92,9 @@ writable.
 
 | File | Contains | Race |
 |---|---|---|
-| `racer.json` | Handling stats (the `PodHandlingData` row, `hoverHeight` included), optional `ground_probe` (see below), cameras (chase trail and height, first-person offsets), `flame_attack` | yes |
+| `racer.json` | Handling stats (the `PodHandlingData` row, `hoverHeight` included), optional `upgrades` (see below), optional `ground_probe` (see below), cameras (chase trail and height, first-person offsets), `flame_attack` | yes |
 | `look.json` | Pod name, description, default pilot (pilot slug), exhaust plume style, engine sound. Optional overrides for anything derived (see Defaults) | no |
-| `model.gltf` + `.bin` | Parts as named nodes: `cockpit`, `engine_*` (any number), and optional `cable_*`, `exhaust_*`, `glow_*`, `trail_*`, `pilot`. **Node origins are the sockets** | no |
+| `model.gltf` + `.bin` | Parts as named nodes: `cockpit`, `engine_*` (any number), and optional `cable_*`, `binder_*`, `exhaust_*`, `damage_*`, `glow_*`, `trail_*`, `spin_*`, `pilot`, `hand_l` / `hand_r`. **Node origins are the sockets** | no |
 | `model_lod.gltf` (optional) | Low-detail model for distant and AI pods; generated if missing | no |
 | `animations.json` | Part drives (§5) | no |
 | `textures/*.png`, `sounds/`, `preview.png` | Assets | no |
@@ -110,7 +110,7 @@ writable.
 - **`flame_attack`** = Sebulba: the human taunt button fires it; AI fires it from lap 3 when
   someone is close ahead. Its probe uses the `ground_probe` engine points, never the model.
 - **Fused engines (Neva Kee) are look, inferred from the model:** engines with no `cable_*` /
-  binder sockets between them and the cockpit, or no `engine_*` nodes at all. Every retail
+  `binder_*` nodes between them and the cockpit, or no `engine_*` nodes at all. Every retail
   `SWR_PILOT_NEVA_KEE` case is presentation: engines snapped to the cockpit, tether skipped, no
   binder ignition, cables hidden, smoke offset, scrape-spark footprint, first-person height.
 - **Plume** = how the exhaust flame is drawn (`updateExhaustPlume`): `spin` (default: flicker
@@ -122,6 +122,46 @@ writable.
   `bumpMass`. The slot-62 mesh box only places scrape sparks.
 - **Engine sound:** retail has no per-pod sample. Pitch comes from base `bumpMass` and the AI loop
   from pilot id parity; the stock dump writes that as the default.
+
+**Model nodes** (names in the style of Racer Revenge's `nullcg` / `binder*` / `*SPIN*` /
+`damage00` conventions; every one optional except `cockpit`, each with a fallback):
+
+| Node | Used for | If missing |
+|---|---|---|
+| `cockpit`, `engine_*` | Part sockets (drawing, sweep, shadows) | `engine_*` missing = fused engines |
+| `cable_*` | Cable ends between cockpit and an engine | Closest points between cockpit and engine |
+| `binder_*` | Energy binder ends between engine pairs | Inner faces of each engine pair's bounding boxes |
+| `exhaust_*` | Exhaust plume and glow anchor | Back face of each engine's bounding box |
+| `damage_*` | Where engine smoke and fire spawn | Retail's offset from the engine origin |
+| `glow_*` / `trail_*` / `spin_*` | Part behaviour: faces camera / stretches with speed / spins with throttle | Rigid |
+| `pilot` | Seat for the pilot puppet | Cockpit origin |
+| `hand_l` / `hand_r` | Where the puppet's hands grip the controls | Puppet's own pose |
+
+**Upgrades: optional per-pod curves.**
+- Retail applies one global table to every pod (`swrRace_ApplyUpgradesToStats` /
+  `swrRace_CalculateUpgradedStat`): 7 categories, levels 0 to 5, each part's health (0..1)
+  scaling its step, then a clamp. Two shapes:
+  - **add:** `stat + health * step[level]`;
+  - **scale:** `stat * (1 - health * step[level])`, for the stats where lower is better.
+- `racer.json` may carry an `upgrades` block that replaces any category's steps (and clamp) for
+  this pod. A missing category uses retail's table, so stock pods and pods without the block
+  race exactly as retail. The default path keeps retail's float expression so lockstep holds.
+- It's a race field (in the content hash). Watto's shop, prices and the garage stat bars are
+  unchanged; only what a part does on this pod changes.
+
+```json
+"upgrades": {
+  "traction":     {"stat": "antiSkid",     "op": "add",   "steps": [0.05, 0.10, 0.15, 0.20, 0.25], "clamp": [0.01, 1.0]},
+  "turning":      {"stat": "turnResponse", "op": "add",   "steps": [116, 232, 348, 464, 578],       "clamp": [50, 1000]},
+  "acceleration": {"stat": "acceleration", "op": "scale", "steps": [0.14, 0.28, 0.42, 0.56, 0.70],  "clamp": [0.1, 5.0]},
+  "top_speed":    {"stat": "maxSpeed",     "op": "add",   "steps": [40, 80, 120, 160, 200],         "clamp": [450, 650]},
+  "air_brake":    {"stat": "airBrakeInv",  "op": "scale", "steps": [0.08, 0.17, 0.26, 0.35, 0.44],  "clamp": [1, 1000]},
+  "cooling":      {"stat": "coolRate",     "op": "add",   "steps": [1.6, 3.2, 4.8, 6.4, 8.0],       "clamp": [1, 20]},
+  "repair":       {"stat": "repairRate",   "op": "add",   "steps": [0.10, 0.20, 0.30, 0.40, 0.45],  "clamp": [0, 1]}
+}
+```
+(Retail values, read from the standalone src. `stat` and `op` are fixed per category in v1; a
+pod changes `steps` and `clamp`. Letting a category drive a different stat is a later idea.)
 
 **Engine positions: sockets vs ground probe.**
 - Retail uses one pair of offsets (`swrRacer_PodVisualData` `hoverPadOffsetA` = cockpit,
@@ -145,9 +185,29 @@ writable.
 
 ### Pilot
 
-- A pilot is look only: `pilot.json` (pilot name; voice set: race lines, announcer, taunt line
-  and text, hangar lines), `puppet.gltf` (the hangar and cockpit puppet with its animations) and
-  `portrait.png`.
+- A pilot is look only: `pilot.json` (pilot name, voice set, taunt text), `puppet.gltf` (the
+  hangar and cockpit puppet with its animations) and `portrait.png`.
+- The voice set is plain lists of sound files per category, like Revenge's
+  `speech\podNN\*.ini`; the game picks one at random (cosmetic stream). An empty or missing
+  category stays silent.
+
+```json
+{
+  "schema": 1,
+  "name": "Kaz Vettrel",
+  "voice": {
+    "race":      ["sounds/go.wav", "sounds/yeah.wav"],
+    "hit":       ["sounds/ow.wav"],
+    "win":       ["sounds/win.wav"],
+    "taunt":     ["sounds/taunt.wav"],
+    "announcer": ["sounds/ann_name.wav"],
+    "hangar":    ["sounds/hangar1.wav", "sounds/hangar2.wav"]
+  },
+  "taunt_text": "See you at the finish!"
+}
+```
+(Category names follow retail's voice slots; the exact list is fixed when the stock dump is
+written.)
 - A racer's `look.json` names its default pilot by slug. The player can put any installed pilot
   in any pod; the profile stores the choice per racer slug.
 - It's a separate choice from the variant (one active variant per pod would otherwise make a skin
@@ -198,7 +258,8 @@ other look values come from the model or from standard glTF features.
 | racer | Plume style | `spin` |
 | racer | Exhaust anchor and glow size | `exhaust_*` nodes, else the back face and size of each engine's bounding box |
 | racer | Cable anchors | `cable_*` empties, else the closest points between cockpit and each engine |
-| racer | Part behaviours | Node-name prefix: `glow_` (faces camera), `trail_` (stretches with speed), `cable_` (stretched between sockets); everything else rigid |
+| racer | Part behaviours | Node-name prefix: `glow_` (faces camera), `trail_` (stretches with speed), `spin_` (spins with throttle), `cable_` / `binder_` (stretched between sockets); everything else rigid |
+| racer | Upgrade curves | Retail's global table |
 | racer | Hangar display scale and height | Model bounds, fitted to a standard size and set on the floor |
 | racer | Pilot (puppet) scale | Puppet bounds fitted to the cockpit / `pilot` seat node |
 | racer | LOD model, preview, standings portrait | Generated: decimated model, rendered preview, cropped portrait |
@@ -246,6 +307,9 @@ other look values come from the model or from standard glTF features.
   `version`. Pilots and variants have no content hash and never enter the multiplayer handshake.
 - **Schema check:** readers accept `schema <= SUPPORTED` and ignore unknown fields. Never use
   `== 1` (the #316 trap).
+- **Authoring check:** the game ignores unknown keys, but the tool (and a game log line) warns
+  about any key it doesn't know or never reads, so typos and dead fields get caught. Revenge
+  reads `ChariotWeight` from every pod and never uses it.
 
 ## 4. glTF `extras`
 
@@ -387,3 +451,11 @@ hold for retail.
 12. `spline.json` format: points plus links, using the swrSpline field names; not written yet.
 13. The select screen's `flag2_part` frame (0.025 + 0.05 × racer id): what it shows, so it can
     get a `look.json` field.
+
+**Later (ideas from Racer Revenge, 2026-11-30):**
+14. **AI personality:** an optional `ai` block in `racer.json` (aggression, how often it repairs,
+    preferred line), like Revenge's `podNN.ai`. Needs a hook in the AI code first; retail AI
+    has no per-pod personality.
+15. **Hand IK:** `hand_l` / `hand_r` need new puppet code (retail puppets play fixed
+    animations); until then the nodes are read but unused.
+16. **Upgrade categories driving other stats** (see Upgrades in §2).
