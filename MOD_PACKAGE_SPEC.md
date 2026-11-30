@@ -274,6 +274,39 @@ shared across vehicles. Colourways then need no texture editing.
 - Stock pods have no masks, so a livery changes nothing until a model (an HD variant, say)
   ships one. Needs the mask blend in our renderer.
 
+### Heat glow
+
+Galactic Racer's vehicle materials stack a heat layer (`ML_Heat`): a mask (a texture channel or
+vertex colour, `Heat Mask Channel`) says which metal can glow, game heat values (idle, boost,
+overheat: `MF_GetIdleHeat` / `MF_GetAfterburnerHeat` / `MF_GetRamjetHeat`) drive it, and a
+colour curve (`HeatCurves`) maps heat to a dull red through orange to white-hot emissive. A
+separate bluing layer adds the blue-purple tint of heat-tempered metal.
+
+Our game already has the value: `engineTemp` (100 = cool; boosting drains it at `heatRate`, it
+recovers at `coolRate`; under 50 it's hot, under 20 the engine catches fire). The look only reads
+it, so it's pure presentation.
+
+- A material opts in with `extras.swr.heat`:
+  ```json
+  {"mask": "textures/engine_heat.png", "channel": "R",
+   "signal": "heat",
+   "curve": [[0.0, "#000000"], [0.5, "#5a0a00"], [0.8, "#ff4a10"], [1.0, "#ffd890"]],
+   "intensity": 2.0}
+  ```
+  - `mask` + `channel`: where it glows (exhaust cones, nozzle rings, intake lips); `"vertex"`
+    uses vertex colour instead of a texture.
+  - `signal`: a named game value, the same list `animations.json` uses (§5). `heat` =
+    `(100 - engineTemp) / 100` for that engine, so a damaged or burning engine glows on its own;
+    `boost` and `throttle` work too.
+  - `curve`: heat to emissive colour; `intensity` scales it (feeds bloom once the HDR pass
+    lands).
+  - The glow fades in and out over a short time (thermal lag) so a single boost tap doesn't
+    flash it.
+- **Derived default:** with no mask, a material can still glow near each `exhaust_*` node, fading
+  with distance from it. For stock pods this is a player option (off = vanilla look).
+- Later: a permanent bluing tint that builds up with time spent hot, like Galactic Racer's
+  bluing layer.
+
 **Whole-file rule:** any change to a race file starts new records; look files never do.
 
 ### Defaults: derive what can be derived
@@ -365,7 +398,7 @@ hand-made or other-tool glTF just adds the same JSON.
 | collision node | `collidable`, `surface` (list of surface flag names), `magnet`, `strict_spline`, `elevation`, `load_trigger` (24 ints), `not_racing` |
 | trigger node (collision file) | `trigger` `{id, type, settings, flags, always_active, target: "<model node name>"}` |
 | visible node | `fog` `{...}`, `lighting` `{...}`, `skybox` `{...}`, `light_streak` |
-| material | `scroll` `[x, y]`, `flip`, `clip`, `blend_mode`, `flipbook` |
+| material | `scroll` `[x, y]`, `flip`, `clip`, `blend_mode`, `flipbook`, `livery` `{mask, uv}`, `heat` `{mask, channel, signal, curve, intensity}` |
 | racer part node | nothing needed: parts and sockets are found by node name (§2) |
 | light (track) | suns are `KHR_lights_punctual` directional lights; `extras.swr.sun` `{scale, flare}` optional |
 | camera (track) | the fly-by is a glTF camera with an animation |
@@ -392,6 +425,7 @@ Animations work on stock pods with no new model, so they're the MVP.
 - `signal`: a named game value. The first set is what retail
   `swrRace_PoddAnimateSteeringParts` (0x00472a50) already uses, generalized from its per-pilot
   `switch`: 7 signals, 47 rotations. New signals (boost, heat, damage) get added by name later.
+  Material effects (heat glow, §2) use the same signal names.
 - The stock dump writes each stock pod's retail drives as an `animations.json`, so it reproduces
   retail exactly.
 
