@@ -66,10 +66,10 @@ writable.
 
 | File | Contains | Race |
 |---|---|---|
-| `track.json` | `inherit` (stock base), `planet_track_number`, `favorite_racer` (slug; see below), AI (level, spread, branch windows), trigger region grid layout (0/1/2), plus the sim fields reserved in the frozen schema | yes |
-| `collision.gltf` + `.bin` | Collision meshes (`collidable`, surface flags, magnet, strict-spline, not-racing zone), trigger nodes (id, type, settings, target node, `always_active`), load triggers | yes |
+| `track.json` | `inherit` (stock base), `planet_track_number`, `favorite_racer` (slug; see below), custom `surfaces` (see Surfaces), AI (level, spread, branch windows), trigger region grid layout (0/1/2), plus the sim fields reserved in the frozen schema | yes |
+| `collision.gltf` + `.bin` | Collision meshes (`collidable`, surface names, strict-spline, not-racing zone), trigger nodes (id, type, settings, target node, `always_active`), load triggers | yes |
 | `spline.json` | The racing line: control points and branch links (AI, lap progress) | yes |
-| `look.json` | The frozen schema's `environment` presentation fields: planet name, holo (tilt, spin, model, moon count, icon), fog, suns (a list), skybox, weather by lap, colours, music, intro sting, ambient cues with lap-progress ranges, pre-race cutscene, fly-by (camera spline, start node), minimap (density, hidden spline-node ranges), holo map (model, scale, offset), splitscreen wide FOV, dust colour per surface, trigger FX assets, light-streak cull distance, `medals` (goal times, see below) | no |
+| `look.json` | The frozen schema's `environment` presentation fields: planet name, holo (tilt, spin, model, moon count, icon), fog, suns (a list), skybox, weather by lap, colours, music, intro sting, ambient cues with lap-progress ranges, pre-race cutscene, fly-by (camera spline, start node), minimap (density, hidden spline-node ranges), holo map (model, scale, offset), splitscreen wide FOV, surface looks (kick-up effect and dust colour, rumble, reflections, weather; see Surfaces), trigger FX assets, light-streak cull distance, `medals` (goal times, see below) | no |
 | `model.gltf` + `.bin` | Everything you see. Fog and lighting zones, light streaks, materials (scroll, flip, blend, flipbook) | no |
 | `textures/*.png`, `music.ogg`, `sounds/*.wav`, `preview.png` | Assets referenced from the above | no |
 | `validation.rep` | The author's validation run (see below) | no |
@@ -116,6 +116,67 @@ writable.
   frame for every pod.
 - The **spline variant** only hides control-point ranges on the minimap (its one caller), so it
   is a look field, stored as node ranges.
+### Surfaces
+
+A surface is what a collision mesh does to a pod. It uses the same vocabulary as triggers (the
+swrObjTrig action lists) and the modifier shape, in two forms: **modifiers** that hold while the
+pod is on the surface, and **actions** that run when it gets on or off. Retail already joins the
+two: a mesh's surface block carries that mesh's trigger list.
+
+What retail's tags do (`swrRace_UpdateSurfaceTag`, standalone src, read 2026-12-03):
+
+| Form | Tags | Effect |
+|---|---|---|
+| While on (physics) | `Fast` | speed bonus eases toward 200 (rate 25) |
+| | `Slow` | traction 0.75 (eased, rate 0.5); cancels boost in zero-g |
+| | `Swst` | traction 0.1; always cancels boost |
+| | `Slip` | grip 0.2 (eased, rate 0.5) |
+| | magnet (`unk1` 0x20) | gravity along the surface normal |
+| | `Lava` | burning engines aren't put out |
+| On enter | `ZOn` / `ZOff` | enter / leave zero-g |
+| | `Fall` | respawn once grounded |
+| | the mesh's triggers | fire (the trigger system) |
+| Rules and AI | `NRSp` (also `Lava`, `Fall`) | not a valid respawn point |
+| | `Side` | AI tilts |
+| | `Flat` | AI reuses its ground raycast (speed only) |
+| Look | `Dust`, `Snow`, `Wet`, `Ruff`, `Soft`, `Swmp` | which kick-up effect plays; `Swmp` also plays the swamp rumble |
+| | `Mirr` | pod reflection |
+| | `NSnw` | weather off |
+
+A surface definition:
+
+```json
+"surfaces": {
+  "lightningpirate.ion-strip": {
+    "while":   [{"stat": "speedBonus", "op": "set", "value": 260, "ease": 25},
+                {"stat": "grip", "op": "set", "value": 0.6, "ease": 0.5}],
+    "enter":   [{"do": "core.sound", "asset": "sounds/zap.wav"}],
+    "exit":    [],
+    "respawn": true,
+    "ai":      {"tilt": false}
+  }
+}
+```
+
+- **Built-ins:** every retail tag is a built-in surface (`core.fast`, `core.slip`, `core.zon`,
+  `core.nrsp`, ...), as retail trigger types become built-in action lists. Stock tracks use only
+  built-ins, so their physics stays exactly retail (lockstep).
+- **Custom surfaces** live in `track.json` `surfaces` (race data, hashed). Their `look` half
+  (kick-up effect, dust colour, rumble, reflections, weather) goes in `look.json` under the same
+  name, next to the built-ins' looks, so a variant can restyle a surface without touching the race.
+- A collision mesh lists surface names (`extras.swr.surface`). **Stacking:** they apply in list
+  order and a later `set` wins, which is retail's own rule (`Swst` overrides `Slow`); the stock
+  dump writes tags in retail's order.
+- **Determinism:** `while` modifiers run every physics tick and may not use randomness;
+  randomness belongs in actions, which draw in list order. A track with custom surfaces is
+  "modded, not retail-comparable", like one with mod actions.
+- **One vocabulary across the game:** upgrades (always), campaign and game-mode settings (a whole
+  race), surfaces (while on them) and trigger actions (once) all use the same stats, modifier
+  shape and action registry. An "all ice" game mode adds `core.slip` to every surface.
+- `while` targets need stats that don't exist as named fields yet (`speedBonus`, `traction`,
+  `grip` for `surfaceSpeedBonus` / `surfaceSpeedFactor` / `surfaceGripFactor`); the stat names
+  are fixed with the refinement of `swrRace`.
+
 - A trigger that moves visible parts (doors, animations) targets a node in `model.gltf` by name.
   A replacement model must keep those names; the validator checks it.
 - **Legacy layout:** a single #316 `track.json` (Mute City) stays readable. Its `environment`
@@ -436,7 +497,7 @@ hand-made or other-tool glTF just adds the same JSON.
 
 | Where | `extras.swr` keys (from the add-on's property set) |
 |---|---|
-| collision node | `collidable`, `surface` (list of surface flag names), `magnet`, `strict_spline`, `elevation`, `load_trigger` (24 ints), `not_racing` |
+| collision node | `collidable`, `surface` (list of surface names, §2 Surfaces), `strict_spline`, `elevation`, `load_trigger` (24 ints), `not_racing` |
 | trigger node (collision file) | `trigger` `{id, type, settings, flags, always_active, target: "<model node name>"}` |
 | visible node | `fog` `{...}`, `lighting` `{...}`, `skybox` `{...}`, `light_streak` |
 | material | `scroll` `[x, y]`, `flip`, `clip`, `blend_mode`, `flipbook`, `livery` `{mask, uv}`, `heat` `{mask, channel, signal, curve, intensity}` |
