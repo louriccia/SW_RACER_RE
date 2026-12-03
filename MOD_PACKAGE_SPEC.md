@@ -1,13 +1,21 @@
-# Mod Package Spec (tracks, racers, pilots, variants, campaigns)
+# Mod Package Spec (tracks, racers, pilots, planets, variants, packs, languages, campaigns)
 
-**Status:** design, agreed 2026-11-27/29. Planning only; nothing reads this yet.
+**Status:** design, agreed 2026-11-27 to 2026-12-03. Planning only; nothing reads this yet.
 **Rule:** pick the design that is simpler and still covers everything. Add a mechanism only for a
 real, named gap.
 **Relation to other docs:**
-- Uses the `mod.json` shape from `MODDING_API_ROADMAP.md` (Hosting and distribution) with five
-  new `kind`s.
+- Uses the `mod.json` shape from `MODDING_API_ROADMAP.md` (Hosting and distribution) with
+  eight new `kind`s.
 - For content packages it replaces `depends` / `depends_on`, library packs and cross-package
-  references from `MODDING_ARCHITECTURE.md` §4: files shared by hash cover all of those.
+  references from `MODDING_ARCHITECTURE.md` §4: files shared by hash cover all of those. The one
+  dependency left is on **code** (`requires_code`, §3): data can only use behaviour the game or a
+  plugin provides.
+- `MODDING_ARCHITECTURE.md` lets a pack override fields of a stock entity by slug. This spec
+  doesn't: a race change to stock content is a remix (new slug), a look change is a variant.
+- Stock IDs (`vanilla:track:NN`, `vanilla:planet:N`) come from `TRACK_PR_RESTACK_PLAN.md` and the
+  live times boards (§3).
+- The race-settings descriptor is the one locked in the game-modes design (Modes + Modifiers,
+  2026-07-04): §3.
 - Track field names are the frozen schema in `TRACK_PR_RESTACK_PLAN.md` §4.1 (what PR #316
   parses).
 - The pod design in `POD_MODDING_ROADMAP.md` (sockets, parts, drivers) is what goes inside a
@@ -32,6 +40,9 @@ real, named gap.
   settings (§7).
 - A **variant** is a small package that targets a track or racer and replaces some of its look
   files.
+- A **planet** is a look-only preset (name, holo, icon, default sky, fog, music) that tracks name.
+- A **pack** replaces stock look assets by name (sprites, fonts, UI layout, sounds, cutscenes).
+- A **language** adds or replaces text, voice and cutscenes for one language.
 
 The store covers shared textures and sounds, updates (a new manifest; only changed files
 download), and reuse of stock assets. Variants cover weather options, HD model and texture
@@ -48,36 +59,54 @@ upgrades, pod skins and pod transmog.
     different voice set would change the race);
   - the exhaust plume (`swrRace_UpdateEngineExhaust`, plus an extra draw for the `steady` plume
     style).
+- **Three random streams:** the game stream (physics, AI, `core.*` trigger actions, in retail
+  order), the cosmetic stream (presentation), and a mod stream for non-`core` actions, seeded from
+  the race start state, so mod randomness is deterministic and synced but never shifts the game
+  stream (the refined core dossier's third stream).
 
 ## 2. Kinds and files
 
 ```
-<game>/tracks/<slug>/    mod.json  track.json  collision.gltf  spline.json  look.json  model.gltf  model.bin  textures/*.png  music.ogg  sounds/*.wav  preview.png  [validation.rep]
-<game>/racers/<slug>/    mod.json  racer.json  look.json  model.gltf  model.bin  [model_lod.gltf]  textures/*.png  animations.json  sounds/  portrait.png  preview.png
-<game>/pilots/<slug>/    mod.json  pilot.json  puppet.gltf  puppet.bin  [textures/*.png]  [sounds/]  portrait.png
-<game>/variants/<slug>/  mod.json  variant.json  <any look files of the target>
-<game>/campaigns/<slug>/ mod.json  campaign.json  [sounds/]  [preview.png]
+<game>/assets/tracks/<slug>/     mod.json  track.json  collision.gltf  spline.json  look.json  model.gltf  model.bin  textures/*.png  music.wav  sounds/*.wav  preview.png  [validation.rep]
+<game>/assets/racers/<slug>/     mod.json  racer.json  look.json  model.gltf  model.bin  [model_lod.gltf]  textures/*.png  animations.json  sounds/  portrait.png  preview.png
+<game>/assets/pilots/<slug>/     mod.json  pilot.json  puppet.gltf  puppet.bin  [textures/*.png]  [sounds/]  portrait.png  [flag.png]
+<game>/assets/planets/<slug>/    mod.json  planet.json  [holo.gltf]  [icon.png]  [textures/]  [sounds/]
+<game>/assets/variants/<slug>/   mod.json  variant.json  <any look files of the target>
+<game>/assets/packs/<slug>/      mod.json  pack.json  <replacement files>
+<game>/assets/languages/<slug>/  mod.json  language.json  strings.json  [voice/]  [cutscenes/]
+<game>/assets/campaigns/<slug>/  mod.json  campaign.json  [sounds/]  [preview.png]
 ```
 
-There's also a per-user fallback in `%LOCALAPPDATA%\SW_RACER_RE\` for a game folder that isn't
-writable.
+- `assets/tracks/<slug>/track.json` is where shipping code already loads custom tracks (#316), so
+  every kind follows it. The hash store is `assets/content/`.
+- There's also a per-user fallback in `%LOCALAPPDATA%\SW_RACER_RE\` for a game folder that isn't
+  writable.
+- **Audio:** sounds and music are WAV today (custom sounds register as WAV, RIFF-checked). Ogg is
+  accepted once the OpenAL audio build (`AUDIO_REPLACEMENT`) is the default. Any sound field can
+  name a stock sound by its `Sounds.map` name instead of a file (`{"stock": "<name>"}`).
 
 ### Track
 
 | File | Contains | Race |
 |---|---|---|
-| `track.json` | `inherit` (stock base), `planet_track_number`, `favorite_racer` (slug; see below), custom `surfaces` (see Surfaces), AI (level, spread, branch windows), trigger region grid layout (0/1/2), plus the sim fields reserved in the frozen schema | yes |
+| `track.json` | `inherit` (stock base, a `vanilla:track:NN` id or alias), `planet_track_number`, `favorite_pilot` (see below), `rules` (`point_to_point`, `laps_default`, `mirror_allowed`), custom `surfaces` (see Surfaces), AI (level, spread, branch windows, `boost_hint`), trigger region grid layout (0/1/2), ambient cues that draw the game RNG (Baroonda's `random_call`), plus the other sim fields reserved in the frozen schema | yes |
 | `collision.gltf` + `.bin` | Collision meshes (`collidable`, surface names, strict-spline, not-racing zone), trigger nodes (id, type, settings, target node, `always_active`), load triggers | yes |
 | `spline.json` | The racing line: control points and branch links (AI, lap progress) | yes |
-| `look.json` | The frozen schema's `environment` presentation fields: planet name, holo (tilt, spin, model, moon count, icon), fog, suns (a list), skybox, weather by lap, colours, music, intro sting, ambient cues with lap-progress ranges, pre-race cutscene, fly-by (camera spline, start node), minimap (density, hidden spline-node ranges), holo map (model, scale, offset), splitscreen wide FOV, surface looks (kick-up effect and dust colour, rumble, reflections, weather; see Surfaces), trigger FX assets, light-streak cull distance, `medals` (goal times, see below) | no |
+| `look.json` | `planet` (a planet slug, soft; see Planet), listing (`circuit`, `order`: where free play shows the track), the frozen schema's `environment` presentation fields: planet name, holo (tilt, spin, model, moon count, icon), fog, suns (a list), skybox, weather by lap, colours, music, intro sting, ambient cues with lap-progress ranges, pre-race cutscene, fly-by (camera spline, start node), minimap (density, hidden spline-node ranges), holo map (model, scale, offset), splitscreen wide FOV, surface looks (kick-up effect and dust colour, rumble, reflections, weather; see Surfaces), trigger FX assets, light-streak cull distance, reverb preset, colour grade, `medals` (goal times, see below) | no |
 | `model.gltf` + `.bin` | Everything you see. Fog and lighting zones, light streaks, materials (scroll, flip, blend, flipbook) | no |
-| `textures/*.png`, `music.ogg`, `sounds/*.wav`, `preview.png` | Assets referenced from the above | no |
+| `textures/*.png`, `music.wav`, `sounds/*.wav`, `preview.png` | Assets referenced from the above | no |
 | `validation.rep` | The author's validation run (see below) | no |
 
-- **`favorite_racer`** sets the pace-setter AI and roster slot 1, and winning there unlocks that
-  racer. It's a soft reference: if that racer isn't installed, the field is ignored, so packages
-  still don't depend on each other. The slug string is part of `track.json`, so changing it
-  starts new records.
+- **`favorite_pilot`** (the frozen schema's name) sets the pace-setter AI and roster slot 1, and
+  winning there unlocks that racer. It takes a racer slug, or a stock pilot id number as #316
+  writes it today. It's a soft reference: if that racer isn't installed, the field is ignored, so
+  packages still don't depend on each other. It's part of `track.json`, so changing it starts new
+  records.
+- **`rules.point_to_point`**: the track has a start and a finish, not laps. Set at conversion,
+  checked against the spline by the validator, known before download. Medals then use `total`
+  only, and laps settings don't apply.
+- **Ambient cues** are look, except one that draws the game RNG (Baroonda's `random_call`): that
+  draw changes the race, so it sits in `track.json`.
 - **Validation run** (from Trackmania, where a map can't be published until its author has
   finished it): `validation.rep` is a replay of the author finishing the track at its medal
   `laps`, with no modifiers.
@@ -86,9 +115,11 @@ writable.
     validates), so it sits with the look files.
   - It proves the track can be finished and sets the **author time** (total and best lap): a
     fourth medal tier above gold.
-  - Our fixed-timestep physics replays exactly, so the game (or junkyard) re-runs it to check
-    the finish and the time. A replay that doesn't finish, or names another hash, doesn't
-    validate.
+  - It's a replay in the common replay format (§3, Replays), so it carries the build class it
+    was driven on. Fixed-timestep physics replays exactly on the same build class (x86 with
+    retail FP; x64 and x87 differences across CPUs are the replay roadmap's main open risk), so
+    the game or junkyard re-runs it on the x86 oracle build to check the finish and the time. A
+    replay that doesn't finish, or names another hash, doesn't validate.
   - Changing a race file changes the hash, so the author drives a new validation run, as in
     Trackmania. Look-only edits keep it.
   - Without one the track still plays locally and is marked "not validated"; junkyard requires
@@ -116,6 +147,18 @@ writable.
   frame for every pod.
 - The **spline variant** only hides control-point ranges on the minimap (its one caller), so it
   is a look field, stored as node ranges.
+- A trigger that moves visible parts (doors, animations) targets a node in `model.gltf` by name.
+  A replacement model must keep those names; the validator checks it.
+- **Legacy layout:** a single #316 `track.json` (Mute City) stays readable. Its `environment`
+  block is read as the look and its `ai` block as race data. Field names are the same in both
+  layouts; they only move between files.
+- **Trigger ids** are stable and unique within a track (the validator checks it): multiplayer
+  syncs "trigger N fired", and a reused id desyncs (bug B8).
+- **Old junkyard tracks** (#316 RAWM/RAWS/RAWT, and old whole-block packs) have one model file for
+  both collision and look, and textures by `block_index`. A converter splits them where the
+  collision flags allow; anything it can't split becomes a "legacy" package whose every file is
+  a race file, keeping its old hash (§3).
+
 ### Surfaces
 
 A surface is what a collision mesh does to a pod. It uses the same vocabulary as triggers (the
@@ -177,11 +220,6 @@ A surface definition:
   `grip` for `surfaceSpeedBonus` / `surfaceSpeedFactor` / `surfaceGripFactor`); the stat names
   are fixed with the refinement of `swrRace`.
 
-- A trigger that moves visible parts (doors, animations) targets a node in `model.gltf` by name.
-  A replacement model must keep those names; the validator checks it.
-- **Legacy layout:** a single #316 `track.json` (Mute City) stays readable. Its `environment`
-  block is read as the look and its `ai` block as race data. Field names are the same in both
-  layouts; they only move between files.
 
 ### Racer
 
@@ -195,8 +233,12 @@ A surface definition:
 | `textures/*.png`, `sounds/`, `preview.png` | Assets | no |
 
 - **Cameras are race data.** The camera position feeds `lodDistance`, which gates full physics
-  for other pods, voice lines and some AI checks. So transmog keeps A's cameras. A later refined
-  fix could make those gates camera-independent and move cameras back to the look.
+  for other pods, voice lines and some AI checks. So transmog keeps A's cameras.
+- **Reference camera rule:** race code computes `lodDistance` from the authored camera (in
+  `racer.json`) for the view mode the player picked, as retail does. Player camera overrides
+  (height, trail, FOV, cockpit offset), the free camera and director cams are presentation and
+  never feed it. Race TV already clamps AI `lodDistance` this way. A later refined fix can make
+  the gates fully camera-independent and move cameras to the look.
 - **Pre-race sweep is computed**, not authored: the keyframes come from the `cockpit` and
   `engine_*` socket positions and the model bounds. Retail adds two per-pod tweaks
   (`sweepCockpitOffset` / `sweepEngineOffset`), which the stock dump writes as look overrides.
@@ -297,7 +339,11 @@ serve its upgrades, traits, status effects and difficulty alike:
 ### Pilot
 
 - A pilot is look only: `pilot.json` (pilot name, voice set, taunt text), `puppet.gltf` (the
-  hangar and cockpit puppet with its animations) and `portrait.png`.
+  hangar and cockpit puppet with its animations), `portrait.png` and an optional `flag.png`.
+  - Retail draws portraits at three sizes (select screen, standings, HUD); the game makes all
+    three from `portrait.png`, and `portrait_small.png` / `portrait_tiny.png` override them.
+  - `flag.png` is the pilot's flag icon in the race HUD list (`PodData` +0x2c); missing = a
+    plain flag in the racer's livery colour.
 - The voice set is plain lists of sound files per category, like Revenge's
   `speech\podNN\*.ini`; the game picks one at random (cosmetic stream). An empty or missing
   category stays silent.
@@ -346,6 +392,37 @@ written.)
   show "A (as B)". Splitscreen's "same pod" light tint compares the race identity (A).
 - Variants never touch race files. Records ignore them. In multiplayer they're cosmetic and each
   player picks their own; a player who lacks one sees the target's default look.
+
+### Planet
+
+- A planet is look only: `planet.json` with `name`, holo (`holo.gltf` or the generated sphere,
+  tilt, spin, moon count), `icon.png`, and default look values for its tracks (sky, fog, colours,
+  music, ambience, reverb). It's the "planets as presets" idea from the refinement roadmap and the
+  `planet.json` from the custom-tracks roadmap.
+- A track's `look.json` names it (`"planet": "lightningpirate.hoth"`). Its own fields win over
+  the planet's; a missing planet falls back to the track's fields, so it's a soft reference, not
+  a dependency.
+- The planet select screen groups tracks by planet slug, with no 8-planet limit (the track
+  registry lifts it). The stock dump writes the 8 retail planets as `vanilla:planet:0..7`.
+- Planet name markup (retail's `~f4~c~s` prefix) is added by the game, never written by authors.
+
+### Pack
+
+- A pack replaces stock look assets by their stock names: sprites (sprite manifest names, HD or
+  SVG), fonts (TTF), UI layout overrides (keyed by EXE call site), sounds (`Sounds.map` names) and
+  cutscene videos.
+- `pack.json` maps each stock name to a file in the pack. Several packs can be active; the player
+  orders them and a later pack wins per name.
+- Look only: never in records or multiplayer.
+
+### Language
+
+- `language.json` names the language (`"code": "pt-BR"`, display name); `strings.json` maps text
+  keys to text; `voice/` and `cutscenes/` overlay stock voice lines and cutscenes by name, as the
+  EFIGS overlays do.
+- Stock text is keys (`SCREENTEXT_497`), so the stock dump writes keys, not English: display text
+  can be `{"key": "SCREENTEXT_497"}` as well as a string or language map (§3).
+- Files are UTF-8; the game maps them to its font's character set (open question 14).
 
 ### Livery
 
@@ -452,15 +529,30 @@ other look values come from the model or from standard glTF features.
   "version": "1.1",
   "name": "Mute City",
   "credits": [{"name": "lightningpirate", "role": "track"}, {"name": "someone", "role": "textures"}],
+  "license": "CC-BY-4.0",
+  "source": "https://github.com/lightningpirate/mute-city",
+  "game_compat": ">=1.0",
   "based_on": null,
-  "sha256": {
-    "track.json": "...", "collision.gltf": "...", "spline.json": "...",
-    "look.json": "...", "model.gltf": "...", "textures/road.png": "...", "music.ogg": "..."
+  "requires_code": [],
+  "tags": ["technical", "short"],
+  "files": {
+    "track.json":       {"sha256": "...", "size": 1820},
+    "collision.gltf":   {"sha256": "...", "size": 40211},
+    "model.gltf":       {"sha256": "...", "size": 902114},
+    "textures/road.png": {"sha256": "...", "size": 48213}
   }
 }
 ```
 
-- **`kind`**: `track`, `racer`, `pilot`, `variant` or `campaign`.
+- **`kind`**: `track`, `racer`, `pilot`, `planet`, `variant`, `pack`, `language` or
+  `campaign`.
+- **`files`**: name to sha256 and size. Size feeds length checks and the download size.
+- **`license`** (SPDX id) and **`source`** (URL) are optional; junkyard shows them, and a remix
+  (`based_on`) should respect the original's license.
+- **`game_compat`**: the game versions the package needs (`schema` is the file format version).
+- **`requires_code`**: code plugins (`slug@hash`) whose actions, signals or stats the data uses.
+  A sim-affecting plugin joins the race key and the multiplayer handshake. Content never
+  depends on other content.
 - **`slug`** = `<owner>.<name>`. It's a stable ID, not a credit line: the owner part doesn't change
   when ownership transfers.
 - **Owner** = the account that first uploaded the package. Only the owner, and any co-maintainers
@@ -468,25 +560,94 @@ other look values come from the model or from standard glTF features.
 - **`credits`** = display only. Editing it doesn't change the content hash.
 - **`based_on`**: optional credit link for a remix. A remix is a new slug under the remixer's
   account and stores only the files it changed.
-- **Content hash** = sha256 over the sorted `name:sha256` lines of the kind's race files.
-  Records, leaderboards and multiplayer matching key on `(slug, content hash)`, never on
-  `version`. Pilots and variants have no content hash and never enter the multiplayer handshake.
-  A campaign entry's race settings join the race key as a settings hash (§7).
-- **Replays and ghosts** key on the same `(slug, content hash, settings hash)` as records. A
-  replay or ghost from another version of a track or racer doesn't load against this one; the
-  game shows it as "other version" (Trackmania flags these the same way).
-- **`tags`**: optional list of lowercase words (`["technical", "desert", "short"]`) for junkyard
-  search and filters. Display only, not hashed; junkyard suggests a common list. A themed
-  collection of tracks ("map pack") is a campaign (§7).
+- **`tags`**: optional list of lowercase words for junkyard search and filters. Display only,
+  not hashed; junkyard suggests a common list. A themed collection of tracks ("map pack") is a
+  campaign (§7).
+
+### Race identity
+
+**Content hash.**
+- sha256 over the sorted `name:hash` lines of the kind's race files, where each race file's hash
+  is of its **canonical form**: JSON (and a glTF's JSON) parsed and re-serialized canonically
+  (RFC 8785: sorted keys, no whitespace, normalized numbers); binary buffers as is. Reformatting a
+  file never changes identity. (The refined core's fingerprint over the parsed sim records is the
+  later, build-independent form of the same idea.)
+- Only tracks and racers have one. Pilots, planets, variants, packs and languages are look only
+  and never enter records or the multiplayer handshake.
+- Records, leaderboards and multiplayer key on it, never on `version`.
+- **Legacy hashes:** junkyard and the live times boards already key published tracks on the
+  converter's recipe (model + spline + ordered texture hashes + audio). Junkyard keeps that value
+  as an alias for each existing version, so their records carry over; new versions use the race
+  hash.
+
+**Stock ids.** Stock content keeps the ids live records already use: `vanilla:track:NN`,
+`vanilla:planet:N`, plus `vanilla:racer:NN` and `vanilla:pilot:NN`. Readable slugs
+(`stock.boonta-training`, `stock.anakin`) are aliases. A stock track's legacy hash is the hash of
+the retail model and spline entries actually loaded, as the times sidecar computes it today.
+
+**Race settings descriptor** (the game-modes descriptor, locked 2026-07-04):
+- One serializable object: `format_version`, `mode` + its params, a modifier list (sorted, deduped,
+  each marked local or global), and the base settings. Its canonical form omits any value at its
+  default, so adding an optional field later doesn't change old hashes. Its hash is the
+  **settings hash**.
+- Fields: `laps`, `mirror`, `racers` (field size, max 20: `swrScores[20]`), `ai_level`,
+  `ai_spread`, AI tuning (rubberband strength, speed scale, blocking), catch-up (on and strength),
+  pod collision, upgrade rules (per-player upgrades, upgrade budget), `flame_for_all`, player grid
+  slot, AI form seed, `randomized` (randomizer seed: changes handling without changing any racer
+  hash, so such runs are never comparable to normal ones), and `player` / `ai` modifier lists.
+- The mode declares its metric (lap time, total time, place, time alive, laps done).
+- Ranked boards exist for retail settings and curated presets (campaign entries count as
+  curated); any other combination is playable but unranked.
+- Free play with retail settings is the empty descriptor.
+
+**Records key:** `(track slug, track hash, settings hash, upgrade class, category)`, matching the
+live times identity `(slug, content_hash, mirror, laps, upgrades, category)` with laps and mirror
+inside the settings hash. `category` = full track or a named skip/route. The racer (slug and hash),
+upgrade levels and part health are stored with the run, not in the key; boards can filter by
+racer (for example stock pods only).
+
+**Replays, ghosts and validation runs** share one format (the replay roadmap's `.swrr`):
+- Header: `format_version`, build id, architecture and FP mode (the build class), fixed-timestep
+  on (required), capture rate, tier, then the race key (track, racer, settings hashes).
+- The run starts at the countdown start and stores the full RNG state and animation state there,
+  not just a seed.
+- One from another track or racer hash, or another build class, doesn't load against this one;
+  the game shows it as "other version" (Trackmania flags these the same way).
+- A ghost is a store blob that the record references by hash.
+- Verified runs also record the full active modlist hash and the build class.
+
+**Multiplayer handshake:**
+- Packages travel as slugs + hashes, never install-order indices.
+- At join, players exchange `format_version`, known mode and modifier ids, and plugin
+  `slug@hash` lists; the host refuses a client that lacks a required one.
+- A player missing the track is offered its download before the race.
+- A player missing another player's racer still races: remote pods are replayed from their
+  owner's transforms, not simulated, so the local game only needs a look. It shows a stand-in
+  stock pod in that player's livery and offers the download.
+- Livery travels in the handshake; variants, pilots, packs and languages stay local.
+- Packages that affect the race are pinned for the session; they're never silently updated.
+- Sharing a modlist uses `slug@version#hash` lines.
+
+**Loading is defensive** (content is untrusted):
+- Size limits per file and per package (checked against `files` sizes), bounds on node, texture,
+  trigger and spline counts, texture indices in range, the spline usable,
+  `rules.point_to_point` checked against it. A failing package is rejected with a log line,
+  before anything binds it.
+- A package that crashes the game during load or its first race is quarantined (disabled until a
+  new version arrives) and reported.
+- **One validator:** a plain-Python package checker shared by the Blender add-on, a command-line
+  tool and junkyard; the game runs the same checks in C.
 - **Schema check:** readers accept `schema <= SUPPORTED` and ignore unknown fields. Never use
   `== 1` (the #316 trap).
 - **Authoring check:** the game ignores unknown keys, but the tool (and a game log line) warns
   about any key it doesn't know or never reads, so typos and dead fields get caught. Revenge
   reads `ChariotWeight` from every pod and never uses it.
-- **Display text** (names, descriptions, taunt text, variant labels) is either a string or a map
-  of language code to string: `"name": {"en": "Storm Runner", "fr": "Coureur d'orage"}`. The
-  game uses the player's language, then `en`, then the first entry. Pilot voice categories can
-  be language maps of file lists the same way, which fits our EFIGS voice support.
+- **Display text** (names, descriptions, taunt text, variant labels) is a string, a map of
+  language code to string (`"name": {"en": "Storm Runner", "fr": "Coureur d'orage"}`), or a text
+  key (`{"key": "SCREENTEXT_497"}`, resolved through language packs). The game uses the player's
+  language, then `en`, then the first entry. Menu names are capped at 31 characters (the
+  authoring check warns). Pilot voice categories, a track's pre-race cutscene and its music can
+  be language maps of files the same way, which fits our EFIGS voice and cutscene support.
 
 ## 4. glTF `extras`
 
@@ -545,7 +706,14 @@ Animations work on stock pods with no new model, so they're the MVP.
   select-screen key combo that swaps rows 8 / 22 (Jinn also changes an engine offset, which lands
   in his `ground_probe`); how they unlock is a progression question (§7).
 - Stock files hash the same on every install, so an upload that reuses a stock texture uploads
-  nothing for it, and junkyard never hosts retail files.
+  nothing for it, and junkyard never hosts retail files. That needs the dump to be deterministic
+  and versioned: every stock package records the dump tool version, and the same version always
+  writes the same bytes.
+- **Modified stock files:** the dump also records the hash of each retail source file it read
+  (`data/lev01` and so on) and compares it with the known retail list. A modded install's stock
+  packages are marked "modified stock", and records under `vanilla:` ids from it are refused.
+- Stock names are written as text keys (§2, Language), since the Steam install ships English
+  only.
 - **Completeness test:** a stock package loaded back must race the same as retail (lockstep) and
   draw the same (texture_hash). If something can't be expressed, the format has a gap.
 
@@ -561,7 +729,7 @@ A campaign is an editable career: circuits of tracks, unlock rules, payouts, rew
 settings each race uses.
 
 ```
-<game>/campaigns/<slug>/  mod.json  campaign.json  [sounds/]  [preview.png]
+<game>/assets/campaigns/<slug>/  mod.json  campaign.json  [sounds/]  [preview.png]
 ```
 
 **What retail hard-codes** (standalone src): 4 circuits (`SWR_CIRCUIT_COUNT`) of up to 7 tracks
@@ -612,7 +780,7 @@ x normal / fair / winner-takes-all); circuit names and intro sounds
 }
 ```
 
-- **Tracks are soft slug references**, like `favorite_racer`. A missing track shows as a locked
+- **Tracks are soft slug references**, like `favorite_pilot`. A missing track shows as a locked
   "not installed" slot, so a campaign is never a load-time dependency. `mod.json` may list the
   slugs it uses as a *fetch hint*: the downloader offers to pull the missing ones from junkyard.
 - **Goals: place, medal, or both.** Every unlock and reward takes a *goal*:
@@ -638,7 +806,7 @@ x normal / fair / winner-takes-all); circuit names and intro sounds
     a trugut bonus only needs a podium and a part needs gold. Kinds: `truguts`, `racer`,
     `pilot`, `part`. A reward is given once, the first time its goal is met.
   - Without `rewards`, retail's rule applies: **1st** place unlocks the track's
-    `favorite_racer`.
+    `favorite_pilot`.
   - `unlocked_by` on a circuit or a track entry: `circuits_completed` (finished the last track at
     its `unlock_next_at`), `tracks` (`[{"track": slug, <goal>}]`), `placed` (`{"circuits":
     [...], "place": n}`: every track in those circuits at that place or better) or `medals`
@@ -660,20 +828,24 @@ x normal / fair / winner-takes-all); circuit names and intro sounds
     installed pilot (they're cosmetic, so most campaigns won't lock them).
 - **Payouts** are named place tables with a per-circuit scale; the player picks the mode per race
   as in retail.
-- **No caps:** any number of circuits and tracks.
+- **Points championships** (from Race TV): a circuit can set `"scoring": {"points": [10, 8, 6, 5,
+  4, 3, 2, 1]}`. Each race awards points by place; the circuit's standings decide its winner, and
+  `circuits_completed` / `placed` goals then read the championship place.
+- **No caps:** any number of circuits and tracks. A race's field is still at most 20 racers.
 - **Shop:** Watto's parts and prices stay global in v1. A later `shop` block can give a campaign
   its own inventory and prices.
 
 **Race settings.** A campaign can set custom race settings: a campaign-wide `settings` block,
 overridden per circuit and per track entry.
-- Fields: `laps`, `mirror`, `racers` (field size), `ai_level` (`"track"` = the track's own, or a
-  number), `ai_spread`, and modifier lists (the modifier shape, §2) for `player` and `ai`, e.g.
-  handicaps, a top-speed cap or a no-boost rule. Later: any game-mode Rules.
-- **Records:** settings are race data, so each race keys on `(track slug, track hash, settings
-  hash)`. Retail's options (laps, mirror) keep their usual records; any other setting gives the
-  run its own board, named after the campaign entry. Free play is the empty-settings case.
-- **Multiplayer:** the settings travel in the session handshake with the track identity, so every
-  player races the same rules.
+- The fields are the race settings descriptor's (§3): laps, mirror, field size, AI level
+  (`"track"` = the track's own, or a number) and tuning, catch-up, collision, upgrade rules, and
+  modifier lists (the modifier shape, §2) for `player` and `ai`, e.g. handicaps, a top-speed cap
+  or a no-boost rule.
+- **Records:** settings are race data, so each race keys on the records key (§3) with this
+  entry's settings hash. Retail's options (laps, mirror) keep their usual records; any other
+  setting gives the run its own board, named after the campaign entry.
+- **Multiplayer:** the descriptor travels in the session handshake with the track identity, so
+  every player races the same rules.
 - Stock paths keep retail's exact behaviour when a setting is at its retail value.
 
 **Saves:** the stock campaign uses retail's save, byte-identical. Custom campaigns keep progress
@@ -697,9 +869,14 @@ into Amateur, make a hard-mode remix) or, later, a circuit builder in the hangar
   Uploads go through the #314 Discord sign-in.
 - A zip anyone shares installs exactly like a download: unpack, hash, move into the store, keep
   the `mod.json`.
-- **Track uploads need a validation run** for the uploaded hash. Junkyard re-runs it before
-  listing the version. That needs the standalone sim (swe1r-recomp) running headless on the
-  server; until then, the game checks it on download and shows "not validated" on failure.
+- **Track uploads need a validation run** for the uploaded hash. Junkyard re-runs it on the x86
+  oracle build class before listing the version. That needs the standalone sim (swe1r-recomp)
+  running headless on the server; until then, the game checks it on download and shows "not
+  validated" on failure.
+- Junkyard runs the shared validator (§3) on every upload and rejects with the full problem list.
+- **Trust tiers** (from the modding API roadmap): junkyard-hosted and validated; and "local,
+  unverified" for shared zips and folders. A signed index or a mirror (a git index, mod.io) can
+  come later; the package format doesn't change.
 - Moderation and takedown: backend question, outside this spec.
 
 ## 9. Where it gets built
@@ -711,9 +888,9 @@ with its workarounds in their own files.
 **Order:**
 1. `animations.json` on stock pods.
 2. Stock dump plus the completeness test.
-3. Track packages (glTF plus extras).
+3. Track packages (glTF plus extras), the legacy converter and hash aliases.
 4. Racer and pilot packages.
-5. Variants, transmog included.
+5. Planets, variants (transmog included), packs and languages.
 6. Campaigns (stock dump first, then custom).
 7. Junkyard upload and download.
 
@@ -763,30 +940,37 @@ hold for retail.
 12. `spline.json` format: points plus links, using the swrSpline field names; not written yet.
 13. The select screen's `flag2_part` frame (0.025 + 0.05 × racer id): what it shows, so it can
     get a `look.json` field.
+14. Text encoding: UTF-8 files mapped to the game's font (CP-1252 bitmap fonts today, the SDF
+    font path later); the localization roadmap leaves this open.
+15. `boost_hint`: a reserved sim field in the frozen schema; its meaning needs reading in src
+    before it gets a definition.
 
 **Later (ideas from Racer Revenge, 2026-11-30):**
-14. **AI personality:** an optional `ai` block in `racer.json` (aggression, how often it repairs,
+16. **AI personality:** an optional `ai` block in `racer.json` (aggression, how often it repairs,
     preferred line), like Revenge's `podNN.ai`. Needs a hook in the AI code first; retail AI
     has no per-pod personality.
-15. **Hand IK:** `hand_l` / `hand_r` need new puppet code (retail puppets play fixed
+17. **Hand IK:** `hand_l` / `hand_r` need new puppet code (retail puppets play fixed
     animations); until then the nodes are read but unused.
-16. **Upgrade categories driving other stats** (see Upgrades in §2).
+18. **Upgrade categories driving other stats** (see Upgrades in §2).
 
 **Later (ideas from the Galactic Racer datamine, 2026-11-30):**
-17. **Engine sound sets:** a named, shareable set of loops by speed band (idle, low, mid, high,
+19. **Engine sound sets:** a named, shareable set of loops by speed band (idle, low, mid, high,
     top, boosted) plus an exhaust layer, instead of retail's one pitched loop.
-18. **Mix parts between pods:** e.g. one pod's engines on another's cockpit, as a look pick.
+20. **Mix parts between pods:** e.g. one pod's engines on another's cockpit, as a look pick.
     Sockets already make this possible (Galactic Racer assembles podracers from part slots too,
     though it locks them).
-19. **Wear masks:** a per-part mask (curvature, chips, occlusion) for grime and scuffs on top of
+21. **Wear masks:** a per-part mask (curvature, chips, occlusion) for grime and scuffs on top of
     the livery.
-20. **Event rules** (`when <event> -> <action>(params)`, as Galactic Racer's traits and affixes
+22. **Event rules** (`when <event> -> <action>(params)`, as Galactic Racer's traits and affixes
     use) for game-mode Rules, built on the modifier shape.
 
 **Later (ideas from Trackmania, 2026-11-30):**
-21. **Game-mode compatibility:** a game mode lists the track features it needs (branches, a
+23. **Game-mode compatibility:** a game mode lists the track features it needs (branches, a
     finish, trigger kinds) and the track list hides tracks that lack them, like Trackmania's
     map types.
-22. **Curation on junkyard:** awards, and picked tracks (a "track of the week") shown in-game.
-23. **Racer validation:** a racer package could ship a validation run on a stock track, to prove
+24. **Curation on junkyard:** awards, and picked tracks (a "track of the week") shown in-game.
+25. **Racer validation:** a racer package could ship a validation run on a stock track, to prove
     it finishes and to give it a reference time.
+26. **AI on per-pod stats:** the AI roadmap's option to have AI pods use their own handling and
+    upgrades instead of the shared AI profile (§2, AI pods); a racer's handling would then shape
+    AI too.
